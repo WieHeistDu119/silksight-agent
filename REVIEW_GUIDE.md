@@ -1,73 +1,84 @@
-# SilkSight-Agent 评审导读（给评审模型 / 评审人）
+# SilkSight-Agent 评审导读（给评审模型 / 评审人）· 第二阶段
 
-> 本包是「嘉立创EDA AI驱动硬件开发 工具生态热身赛（AI Agent 赛道）」参赛项目
-> **SilkSight-Agent** 的阶段性交付快照，供 AI 模型评审。
+> 嘉立创EDA AI驱动硬件开发 工具生态热身赛（AI Agent 赛道）参赛项目
+> **SilkSight-Agent** 第二阶段交付快照。
 > 核心理念：**几何硬门禁 + 局部视觉反馈 + 事务回滚** 的 PCB 丝印精修闭环。
+> 第一阶段审阅提出的 4 个问题已全部修复；新增朝向规范化、接口丝印补全、
+> Agent Skill 与多模型横评框架。
 
 ## 一句话概括
 
-在真实嘉立创 EDA 专业版工程上，用 `lceda-pro` CLI 桥接读取 PCB 几何 → 确定性几何门禁检出
-丝印压焊盘/压过孔/互叠/越板框 4 类硬冲突 → 局部"显微镜"裁剪并编号标注供多模态模型审查 →
-执行修改 → 复查冲突数：下降则继续、上升则**自动回滚事务快照** → 输出 HTML 前后对比报告。
+在真实嘉立创 EDA 专业版工程上：`lceda-pro` CLI 桥接读取 PCB 几何 → 确定性
+门禁检出丝印压焊盘/压过孔/互叠/越板框 → 局部"显微镜"裁剪编号标注（附
+编号→图元映射表防 VLM 认错邻居）→ VLM/启发式修复 → 复查：恶化即**事务回滚**
+→ 清零后可选 **polish-pass**（朝向规范化 + 可读性精修）→ 可选 **接口网络名
+丝印自动补全** → 段可定制的 HTML 报告。
 
 ## 建议评审顺序
 
-1. **README.md** —— 架构与快速开始。
-2. **docs/phase1_report.md** —— 本次冒烟测试的完整报告（数据、三组运行、质检结论、已知边界）。
-   *这是评审主文档*。
-3. **docs/api_probe.md** —— 阶段一对 lceda-pro 扩展 API 的实测探针记录（可运行 JS 片段 + 真实
-   返回 JSON 样本），体现 API 事实核对。
-4. **代码**（src/ 共 8 个 Python 模块 + 5 个 JS 片段），重点：
-   - `src/geometry_gate.py`：确定性硬门禁。看 4 类冲突判定、注释文本豁免（annotation_outside_margin）、
-     可解释的 detail 字符串与 severity 分级。
-   - `src/checkpoint.py`：事务快照/回滚判据 `should_rollback`（冲突数与 score 双指标）。
-   - `src/adjuster.py`：启发式提案 + 提案互识（`pending` 参数，避免一轮内互造新冲突）。
-   - `src/workflow.py`：闭环编排，含 `--prepare-only` / `--review-dir` 注入式视觉审查。
-   - `src/lceda_bridge.py`：CLI 封装（stdout/stderr 分离、`ok` 字段校验、磁盘看门狗）。
-5. **运行证据**（evidence/）：
-   - `e2e_heuristic/`：修复前的失败运行 —— 门禁检出 18 冲突，启发式推高到 139，
-     **事务回滚三连触发**（workflow.log），守住底线；这正是回滚机制的价值实证。
-   - `e2e_vision/`：视觉审查闭环 —— 注入 4 条视觉建议 4→1，启发式兜底 1→0，全程无回滚。
-   - `heuristic4_result.json`：纯启发式 4→0。
-   - 图片：`before_full.png` / `after_full.png`（整板前后）+ 4 张 `baseline_cluster0*_annotated.png`
-     （红框=冲突丝印、黄框=被压焊盘、带编号徽标）。
-   - `report.html`：浏览器打开即见前后对比。
+1. **docs/phase2_report.md** —— 本阶段主文档：4 项修复、polish/annotate-headers
+   实测数据、三个测试案例、提交清单、已知边界。
+2. **docs/phase1_report.md** —— 第一阶段冒烟测试（含三连回滚实证）。
+3. **README.md** —— 12 项目标验收表（含状态与实测数据）+ 一键复现命令。
+4. **代码**（重点）：
+   - `src/geometry_gate.py`：4 类硬冲突 + `normalize_rotation()`/`orientation_findings()`
+     （朝向问题与安全冲突严格分离，不参与回滚判定）。
+   - `src/header_annotator.py`：接插件判定（P/J/CN/DC/USB 前缀，`$1N` 内部名
+     跳过）→ 行/列布局放置 → 创建后实测 bbox 校正 → 门禁自检 → 冲突推离或
+     删除（fail-safe，绝不留引入冲突的标注）。
+   - `src/report.py`：段寄存器式生成 + `<img>` 存在性硬校验。
+   - `src/workflow.py`：闭环编排（polish-pass / annotate-headers / prepare-only /
+     review-dir 注入 / no_report）。
+   - `src/js/create_silk_strings.js`：`pcb_PrimitiveString.create` 官方 13 参
+     签名的封装（layer 首参 + 字体名第 5 参，签名已实测并记入 api_probe 探索记录）。
+5. **证据**（evidence/）：case1 与 case2 两次端到端的 result/changes/log/JSON
+   与关键标注图。
 
 ## 关键数据速览
 
-| 运行 | 冲突变化 | score | 执行修改 | 回滚 |
-|---|---|---|---|---|
-| 修复前启发式（e2e_heuristic） | 18 → 139（恶化，被拦截） | — | 54 | **3 次自动回滚** |
-| 修复后纯启发式（e2e_heuristic4） | **4 → 0** | 295.7 → 0 | 4 | 0 |
-| 视觉审查闭环（e2e_vision） | **4 → 1 → 0** | 295.7 → 207.4 → 0 | 5 | 0 |
+| 验证 | 结果 | 证据 |
+|---|---|---|
+| case1 乱丝印 + polish | **4 → 0**，含 1 条朝向规范化（135°→90°），退出码 0 | `evidence/phase2_case1/` |
+| case2 真实过孔 + 接口补全 | **4 → 0**（含 2 个 silk_over_via，vias=4>0），15 条功能丝印 0 新冲突，退出码 0 | `evidence/case2_e2e/` |
+| 第一阶段视觉闭环 | 4 → 1 → 0（VLM 建议 + 启发式兜底） | `evidence/e2e_vision/` |
+| 事务回滚实证 | 恶化轮 18→139 被拦截，三连自动回滚 | `evidence/e2e_heuristic/workflow.log` |
+| 单元测试 | `python -m unittest discover -s tests` **17 用例全过** | tests/ |
+| 报告质量 | case1 10 个 / case2 8 个 `<img>` 引用 0 断链（硬校验） | report.py + 两份 report.html |
 
-独立子代理视觉质检：**PASS-with-notes**（before 中 R1/R2/R7/C5 叠焊盘与几何数据吻合；
-after 无新问题；notes：建议补 after 侧局部放大对比图、标注徽标与框线轻微重叠）。
+## 图片怎么看
+
+- `phase2_case1/crops/baseline_cluster0*_annotated.png`：修复前（红框=冲突丝印、
+  黄框=被压对象、编号徽标）。
+- `phase2_case1/crops/after_cluster0*_annotated.png`：修复后（**绿框=已解决**），
+  与 baseline 同取景，并排看即知每簇改了什么；report.html 里有逐簇一句话摘要。
+- `case2_e2e/crops/`：真实过孔冲突修复 + 排针网络名标注（VCC_IN/GND/VO1/VO2…）
+  创建后的板面。
+
+## 工程化契约（上游串联）
+
+- 退出码：**0**=硬冲突清零通过（含 prepare-only）·**1**=失败·**2**=仍有遗留·
+  **3**=磁盘看门狗截停；`--json-out <path>` 落结构化结果。
+- `skills/silksight/SKILL.md`：AgentSkills 标准，DSH / Claude Code / Cursor
+  可直接作为 Skill 调用（触发条件 / 7 种调用姿势 / 验收方式齐全）。
+- `scripts/benchmark_models.py`：多模态模型横评（case3）。本机未配 VLM key，
+  干跑已验证数据通路；待填 `DASHSCOPE_API_KEY`（qwen-vl）、`ZHIPU_API_KEY`
+  （glm-4v）、`OPENAI_API_KEY`（gpt-4o）后运行即出 MD/HTML 对比表。
 
 ## 已知边界（如实声明）
 
-- 测试样本无过孔（vias=0），"压过孔"路径目前仅由单元测试覆盖。
-- 视觉审查链路本次用"注入式"验证（人工/代理读图产出 `vlm_review_r1.json` 再喂回闭环）；
-  `vlm_client.py` 已支持 OpenAI 兼容多模态 API，待接真实 Key 做多模型对比。
-- 磁盘看门狗：`src/lceda_bridge.py` 每次 CLI 调用前检查 `.watchdog/STOP` 标记，磁盘低于
-  阈值可外部落标记截停一切任务。
+- case3 真模型对比需外部 VLM key（脚本干跑通过，待填变量已列明）。
+- case2 的过孔为脚本插入（net 沿用邻近焊盘，语义真实、拓扑人工）。
+- VLM 实时审查路径 + legend 映射已就绪，真模型表现待 case3 真跑评估。
 
-## 复现方式（Fedora + lceda-pro）
+## 安全机制（务必保留）
 
-```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python tests/make_case1_messy.py   # 生成乱丝印样本
-.venv/bin/python main.py --project tests/fixtures/case1_messy.eprj2 \
-    --run-dir out/demo --no-vlm --max-rounds 4   # 纯启发式闭环
-.venv/bin/python main.py --project tests/fixtures/case1_messy.eprj2 \
-    --run-dir out/demo2 --prepare-only           # 只出基线+红框图，供视觉审查
-.venv/bin/python main.py --project tests/fixtures/case1_messy.eprj2 \
-    --run-dir out/demo2 --review-dir out/demo2 --max-rounds 2  # 注入审查建议跑闭环
-```
+- 原工程不可变：一切操作针对副本；
+- stdout/stderr 严格分离，只解析 stdout JSON 的 `ok` 字段；
+- 磁盘看门狗：仓库根创建 `.watchdog/STOP` 即截停一切（低于 15G 自动落标记）；
+- 事务回滚 + 标注/精修新增图元的 fail-safe 删除。
 
 ## 包内容与版本
 
-- git 提交：`e9faaba`(脚手架) → `14c100a`(阶段一 探针) → `5e9c8a4`(阶段二 MVP) →
-  `b394290`(阶段三 冒烟测试+报告)
-- 未包含：`.venv/`、`.git/`、原始示例工程 fixture（5.9MB 二进制，非本团队成果）、
-  中间裁剪图与 probe 全量产物。
+git：`e9faaba`(脚手架) → `14c100a`(阶段一探针) → `5e9c8a4`(MVP) →
+`b394290`(阶段三冒烟) → `0102a0e`(评审导读) → `fa0c429`…`c56831b`(第二阶段 9 提交)。
+未包含：`.venv/`、`.git/`、原始示例工程 fixture、中间裁剪图与 probe 全量产物。
