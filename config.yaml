@@ -1,0 +1,49 @@
+# SilkSight-Agent 多模态模型配置（OpenAI 兼容格式，可切换不同模型做多模型验证）
+default: qwen-vl
+
+models:
+  qwen-vl:
+    provider: dashscope          # OpenAI 兼容端点
+    base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+    model: qwen-vl-max
+    api_key_env: DASHSCOPE_API_KEY
+    temperature: 0.2
+    max_tokens: 2048
+
+  glm-4v:
+    provider: zhipu              # OpenAI 兼容端点
+    base_url: https://open.bigmodel.cn/api/paas/v4
+    model: glm-4v-plus
+    api_key_env: ZHIPU_API_KEY
+    temperature: 0.2
+    max_tokens: 2048
+
+  openai-gpt4o:
+    provider: openai
+    base_url: https://api.openai.com/v1
+    model: gpt-4o
+    api_key_env: OPENAI_API_KEY
+    temperature: 0.2
+    max_tokens: 2048
+
+# 视觉审查提示词（中文，要求严格 JSON 输出）
+review_prompt: |
+  你是 PCB 丝印（silkscreen）质量审查专家。图中用带编号的色框标出了几何门禁检出的冲突：
+  - 红框：丝印（位号/文本）
+  - 黄框：被压住的焊盘/过孔或互叠的另一丝印
+  - 蓝框：所属元器件
+
+  请逐个编号审查并给出精修建议。只输出 JSON（不要 markdown 代码块），格式：
+  {"items": [
+    {"no": 1,
+     "verdict": "conflict",        // conflict=确有冲突 | false_positive=误报 | acceptable=可接受
+     "reason": "一句话理由",
+     "suggestion": {               // verdict=conflict 时给出
+        "silk_id": "照审查说明填对应丝印",
+        "action": "move",          // move=移动 rotate=旋转 move+rotate
+        "dx_mil": 0, "dy_mil": 0,  // 相对当前位置的位移（mil）
+        "rotation": null           // 建议角度（度），null=不变
+     }}
+  ]}
+
+  注意：位移应让丝印完整落在空白处，不压焊盘/过孔/其他丝印，且不越出板框。

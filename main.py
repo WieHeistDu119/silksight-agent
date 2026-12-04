@@ -1,0 +1,55 @@
+"""SilkSight-Agent · main.py
+
+命令行入口：
+  .venv/bin/python main.py --project tests/fixtures/示例工程_快速入门.eprj2
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from src.workflow import run  # noqa: E402
+from src.lceda_bridge import DiskGuardTrip  # noqa: E402
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="SilkSight-Agent：PCB 丝印智能精修（几何门禁+视觉审查+事务回滚）")
+    ap.add_argument("--project", default="tests/fixtures/示例工程_快速入门.eprj2",
+                    help=".eprj2 工程副本路径（不要用原件）")
+    ap.add_argument("--run-dir", default=None, help="本轮运行产物目录（默认 out/run_<时间戳>）")
+    ap.add_argument("--max-rounds", type=int, default=3, help="优化轮数上限")
+    ap.add_argument("--vlm-config", default=None, help="覆盖 config.yaml 路径")
+    ap.add_argument("--vlm-model", default=None, help="指定模型名（config.yaml 的 models 键）")
+    ap.add_argument("--no-vlm", action="store_true", help="跳过视觉审查，仅用启发式调整")
+    ap.add_argument("--cli", default="lceda-pro", help="CLI 可执行名/路径")
+    ap.add_argument("--debug", action="store_true", help="打印每次 CLI 调用")
+    ap.add_argument("--keep-open", action="store_true", help="调试：结束时保留编辑器会话")
+    args = ap.parse_args()
+
+    run_dir = args.run_dir or f"out/run_{__import__('time').strftime('%Y%m%d_%H%M%S')}"
+    try:
+        result = run(project=args.project, run_dir=run_dir,
+                     max_rounds=args.max_rounds,
+                     vlm_config=args.vlm_config, vlm_model=args.vlm_model,
+                     no_vlm=args.no_vlm, cli=args.cli,
+                     debug=args.debug, keep_open=args.keep_open)
+    except DiskGuardTrip as e:
+        print(f"\n⛔ 磁盘看门狗截停：{e}")
+        return 3
+    except Exception as e:  # noqa: BLE001
+        print(f"\n✘ 运行失败: {e}")
+        return 1
+
+    b, a = result["before"]["stats"], result["after"]["stats"]
+    print("\n========== 结果 ==========")
+    print(f"冲突: {b['conflicts_total']} → {a['conflicts_total']}"
+          f"  改善={result['improved']}  执行修改={result['applied_total']} 条")
+    print(f"报告: {result['report']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

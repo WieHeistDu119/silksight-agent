@@ -1,0 +1,205 @@
+"""SilkSight-Agent · visual_cropper.py
+
+局部"显微镜"裁剪标注模块：
+- 对每个冲突簇取景（围绕冲突丝印 + 被压对象），用 zoomTo 自校准裁剪；
+- 用 PIL 给 PNG 画编号红框标出丝印、黄色框标出对应元器件/焊盘；
+- 输出供多模态模型审查的清晰 PNG（mil 坐标 ↔ 像素坐标线性映射）。
+"""
+from __future__ import annotations
+
+import base64
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from PIL import Image, ImageDraw, ImageFont
+
+from .geometry_gate import PcbInventory, Conflict, SilkItem, Obstacle
+from .lceda_bridge import LcedaBridge
+
+
+@dataclass
+class Crop:
+    path: Path
+    center: tuple          # (cx, cy) mil
+    viewport: tuple        # (minX, minY, maxX, maxY) mil
+    label: str = ""
+
+
+class VisualCropper:
+    def __init__(self, bridge: LcedaBridge, ctx, run_dir: str | Path,
+                 img_size: tuple = (900, 744)):
+        self.bridge = bridge
+        self.ctx = ctx
+        self.out_dir = Path(run_dir) / "crops"
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self.img_size = img_size
+
+    # ------------------------------------------------------------------ #
+    # 裁剪
+    # ------------------------------------------------------------------ #
+    def crop_region(self, center: tuple, width_mil: float, label: str) -> Crop:
+        """围绕 (cx,cy) 截取 width_mil 宽的视图，返回裁剪与其 mil 视口。"""
+        out = self.bridge.invoke_file(
+            self.ctx.session_id, "src/js/screenshot.js",
+            args={"tabId": self.ctx.tab_id, "cx": center[0], "cy": center[1],
+                  "widthMil": width_mil, "waitMs": 350},
+        )
+        png = base64.b64decode(out["b64"])
+        path = self.out_dir / f"{label}.png"
+        path.write_bytes(png)
+        viewport = self._viewport_of(out, center, width_mil)
+        return Crop(path=path, center=center, viewport=viewport, label=label)
+
+    def _viewport_of(self, shot: dict, center: tuple, width_mil: float) -> tuple:
+        """由返回的 viewport（0.01inch 单位）得到 mil 视口；缺失则按宽估算。"""
+        vp = shot.get("viewport") or {}
+        if vp.get("right") is not None:
+            return (vp["left"] * 10, vp["bottom"] * 10, vp["right"] * 10, vp["top"] * 10)
+        w = width_mil
+        h = w * self.img_size[1] / self.img_size[0]
+        return (center[0] - w / 2, center[1] - h / 2, center[0] + w / 2, center[1] + h / 2)
+
+    # ------------------------------------------------------------------ #
+    # 标注
+    # ------------------------------------------------------------------ #
+    def annotate(self, crop: Crop, conflicts: list[Conflict], inv: PcbInventory,
+                 label: str) -> Path:
+        """给裁剪图叠加编号红框（丝印）与黄框（对应焊盘/器件）。"""
+        img = Image.open(crop.path).convert("RGB")
+        draw = ImageDraw.Draw(img)
+        try:
+            font = ImageFont.truetype(
+                "/usr/share/fonts/wqy-microhei/wqy-microhei.ttc", 18)
+        except OSError:
+            font = ImageFont.load_default()
+
+        def mil2px(x: float, y: float) -> tuple:
+            vx0, vy0, vx1, vy1 = crop.viewport
+            px = (x - vx0) / (vx1 - vx0) * img.width
+            # 图像 y 向下；mil 视口 top=maxY
+            py = (vy1 - y) / (vy1 - vy0) * img.height
+            return px, py
+
+        silk_by_id = {s.id: s for s in inv.all_silks}
+        obs_by_id = {o.id: o for o in inv.pads + inv.vias}
+        comp_by_id = {c["id"]: c for c in inv.components}
+
+        for idx, c in enumerate(conflicts, 1):
+            silk = silk_by_id.get(c.silk_id)
+            if silk is None:
+                continue
+            self._draw_box(draw, silk.bbox, mil2px, color=(255, 0, 0), width=3)
+            self._tag(draw, mil2px(silk.bbox[0], silk.bbox[3]), idx, (255, 0, 0), font)
+
+            other = obs_by_id.get(c.other_id)
+            if other is not None:
+                self._draw_box(draw, other.bbox, mil2px, color=(255, 170, 0), width=2)
+                self._tag(draw, mil2px(other.bbox[0], other.bbox[3]), idx,
+                          (255, 170, 0), font)
+            elif c.type == "silk_over_silk":
+                other_silk = silk_by_id.get(c.other_id)
+                if other_silk:
+                    self._draw_box(draw, other_silk.bbox, mil2px,
+                                   color=(255, 140, 0), width=3)
+                    self._tag(draw, mil2px(other_silk.bbox[0], other_silk.bbox[3]),
+                              idx, (255, 140, 0), font)
+            elif c.type == "silk_out_board":
+                parent = silk.parent and comp_by_id.get(silk.parent)
+                if parent:
+                    r = (parent["x"] - 60, parent["y"] - 30,
+                         parent["x"] + 60, parent["y"] + 30)
+                    self._draw_box(draw, r, mil2px, color=(80, 160, 255), width=2)
+                    self._tag(draw, mil2px(r[0], r[3]), idx, (80, 160, 255), font)
+
+        out = self.out_dir / f"{label}_annotated.png"
+        img.save(out)
+        return out
+
+    @staticmethod
+    def _draw_box(draw: ImageDraw.ImageDraw, bbox: tuple, mil2px,
+                  color: tuple, width: int = 3, pad_px: float = 2.0) -> None:
+        x0, y0 = mil2px(bbox[0], bbox[3])   # 左上 = (minX, maxY)
+        x1, y1 = mil2px(bbox[2], bbox[1])
+        draw.rectangle([x0 - pad_px, y0 - pad_px, x1 + pad_px, y1 + pad_px],
+                       outline=color, width=width)
+
+    @staticmethod
+    def _tag(draw: ImageDraw.ImageDraw, at: tuple, idx: int,
+             color: tuple, font) -> None:
+        x, y = at
+        draw.rectangle([x, y - 22, x + 26, y], fill=color)
+        draw.text((x + 6, y - 20), str(idx), fill="white", font=font)
+
+    # ------------------------------------------------------------------ #
+    # 冲突 → 取景中心
+    # ------------------------------------------------------------------ #
+    def crops_for_conflicts(self, conflicts: list[Conflict], inv: PcbInventory,
+                            tag: str) -> list[tuple[Crop, list[Conflict], Path]]:
+        """把冲突按簇分组裁剪：每类冲突各自取景，避免一张图过散。"""
+        silk_by_id = {s.id: s for s in inv.all_silks}
+        obs_by_id = {o.id: o for o in inv.pads + inv.vias}
+        comp_by_id = {c["id"]: c for c in inv.components}
+        results: list[tuple[Crop, list[Conflict], Path]] = []
+
+        # 簇分组：互相共享丝印或障碍的冲突合并为一簇（简单并查）
+        clusters: list[list[Conflict]] = []
+        for c in conflicts:
+            placed = False
+            for cl in clusters:
+                if any(x.silk_id == c.silk_id or x.other_id == c.other_id
+                       or x.silk_id == c.other_id for x in cl):
+                    cl.append(c)
+                    placed = True
+                    break
+            if not placed:
+                clusters.append([c])
+
+        for n, cluster in enumerate(clusters, 1):
+            # 取景框 = 簇内所有相关图元 bbox 的并集
+            pts: list[tuple] = []
+            for c in cluster:
+                s = silk_by_id.get(c.silk_id)
+                if s:
+                    pts.append(s.bbox)
+                o = obs_by_id.get(c.other_id)
+                if o:
+                    pts.append(o.bbox)
+                elif c.type == "silk_over_silk" and c.other_id in silk_by_id:
+                    pts.append(silk_by_id[c.other_id].bbox)
+                elif c.type == "silk_out_board" and s and s.parent in comp_by_id:
+                    pc = comp_by_id[s.parent]
+                    pts.append((pc["x"] - 60, pc["y"] - 60, pc["x"] + 60, pc["y"] + 60))
+            if not pts:
+                continue
+            minX = min(p[0] for p in pts); minY = min(p[1] for p in pts)
+            maxX = max(p[2] for p in pts); maxY = max(p[3] for p in pts)
+            w = (maxX - minX) * 2.2 + 300       # 留 2.2 倍余量看上下文
+            h = (maxY - minY) * 2.2 + 300
+            width = max(w, h * self.img_size[0] / self.img_size[1])
+            center = ((minX + maxX) / 2, (minY + maxY) / 2)
+            crop = self.crop_region(center, width, f"{tag}_cluster{n:02d}")
+            annotated = self.annotate(crop, cluster, inv, f"{tag}_cluster{n:02d}")
+            results.append((crop, cluster, annotated))
+        return results
+
+    # ------------------------------------------------------------------ #
+    # 整板
+    # ------------------------------------------------------------------ #
+    def full_board(self, tag: str) -> Path:
+        out = self.bridge.invoke_file(
+            self.ctx.session_id, "src/js/screenshot.js",
+            args={"tabId": self.ctx.tab_id, "waitMs": 350},
+        )
+        png = base64.b64decode(out["b64"])
+        path = self.out_dir / f"{tag}_full.png"
+        path.write_bytes(png)
+        return path
+
+
+def load_font(size: int = 18):
+    try:
+        return ImageFont.truetype("/usr/share/fonts/wqy-microhei/wqy-microhei.ttc", size)
+    except OSError:
+        return ImageFont.load_default()

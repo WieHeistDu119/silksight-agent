@@ -1,0 +1,185 @@
+"""SilkSight-Agent · workflow.py
+
+完整闭环：
+  打开工程 → 读取几何 → 硬门禁 → 局部裁剪（显微镜）→ 视觉审查/启发式调整
+  → CLI 执行修改 → 复查门禁 → 必要时回滚 → （多轮）→ 输出 HTML 报告
+"""
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+from . import adjuster as adj
+from .checkpoint import Checkpoint
+from .geometry_gate import (check_conflicts, conflicts_score, conflicts_to_json,
+                            parse_inventory)
+from .lceda_bridge import LcedaBridge, LcedaError, SessionContext
+from .visual_cropper import VisualCropper
+
+
+class WorkflowResult(dict):
+    """run() 的结构化结果，字段见 run() 尾部。"""
+
+
+def run(project: str | Path,
+        run_dir: str | Path = "out/run1",
+        max_rounds: int = 3,
+        vlm_config: str | None = None,
+        vlm_model: str | None = None,
+        no_vlm: bool = False,
+        cli: str = "lceda-pro",
+        debug: bool = False,
+        keep_open: bool = False) -> WorkflowResult:
+    """跑一轮完整闭环。vlm_config/vlm_model 为 None 时读项目根 config.yaml。"""
+    from .checkpoint import Checkpoint  # 局部导入避免循环
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    bridge = LcedaBridge(cli=cli, debug=debug,
+                         _evidence_dir=run_dir / "evidence")
+    log_lines: list[str] = []
+
+    def log(msg: str) -> None:
+        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+        print(line, flush=True)
+        log_lines.append(line)
+
+    # ---------------- 打开 ----------------
+    log(f"打开工程（副本）: {project}")
+    ctx: SessionContext = bridge.open_pcb(project, headless=True,
+                                          js_dir=Path(__file__).parent / "js")
+    log(f"会话就绪: {ctx.describe()}")
+    ckpt = Checkpoint(bridge, ctx, run_dir)
+    cropper = VisualCropper(bridge, ctx, run_dir)
+
+    def fetch_and_gate():
+        raw = bridge.invoke_file(ctx.session_id,
+                                 Path(__file__).parent / "js" / "fetch_inventory.js")
+        inv = parse_inventory(raw)
+        conflicts, stats = check_conflicts(inv)
+        return raw, inv, conflicts, stats
+
+    # VLM 客户端（可选）
+    vlm = None
+    review_prompt = ""
+    if not no_vlm:
+        try:
+            from .vlm_client import VLMClient, load_config
+            cfg, review_prompt = load_config(
+                Path(vlm_config or Path(__file__).parent.parent / "config.yaml"),
+                vlm_model)
+            vlm = VLMClient(cfg)
+            log(f"VLM 已启用: {cfg.model} @ {cfg.provider}")
+        except Exception as e:  # noqa: BLE001 —— 无 key / 无网络时降级为启发式
+            vlm = None
+            log(f"VLM 不可用（{e}），降级为启发式调整")
+
+    rollback_notes: list[str] = []
+    all_changes: list[dict] = []
+
+    try:
+        # ---------------- 第 0 轮：基线 ----------------
+        raw0, inv0, conflicts0, stats0 = fetch_and_gate()
+        score0 = conflicts_score(conflicts0)
+        log(f"基线：{stats0['conflicts_total']} 冲突（{stats0['conflicts_by_type']}）score={score0}")
+        ckpt.capture(inv0, round_no=0, stats=stats0)
+        b_full = cropper.full_board("before")
+        b_conflicts_json = conflicts_to_json(conflicts0)
+
+        cur_stats, cur_conflicts, cur_inv, cur_score = stats0, conflicts0, inv0, score0
+        applied_total = 0
+
+        # ---------------- 迭代轮 ----------------
+        for r in range(1, max_rounds + 1):
+            log(f"===== 第 {r} 轮 =====")
+            # 1) 建议
+            proposals: list[adj.MoveProposal] = []
+            tag = f"r{r}"
+            crops = cropper.crops_for_conflicts(cur_conflicts, cur_inv, tag)
+            log(f"局部裁剪簇: {len(crops)} 簇")
+            if vlm and review_prompt:
+                review_items = []
+                for crop, cluster, annotated in crops:
+                    review = vlm.review(review_prompt, [annotated])
+                    review_items.extend(review.get("items", []))
+                review = {"items": review_items}
+                (run_dir / f"vlm_review_r{r}.json").write_text(
+                    json.dumps(review, ensure_ascii=False, indent=1), encoding="utf-8")
+                proposals = adj.vlm_proposals(review, cur_inv)
+                log(f"VLM 建议 {len(proposals)} 条")
+            if not proposals:
+                proposals = adj.heuristic_proposals(cur_conflicts, cur_inv)
+                log(f"启发式建议 {len(proposals)} 条")
+            if not proposals:
+                log("无建议可执行，提前结束")
+                break
+
+            # 2) 快照 → 执行
+            ckpt.capture(cur_inv, round_no=r, stats=cur_stats)
+            changes = [{"id": p.silk_id, "kind": p.kind, "x": round(p.x, 2),
+                        "y": round(p.y, 2),
+                        "rotation": None if p.rotation is None else round(p.rotation, 2)}
+                       for p in proposals]
+            out = bridge.invoke_file(ctx.session_id,
+                                     Path(__file__).parent / "js" / "apply_silk_changes.js",
+                                     args={"changes": changes, "save": True})
+            applied_total += len(out.get("applied", []))
+            all_changes.append({"round": r, "changes": changes,
+                                "errors": out.get("errors", [])})
+            log(f"已执行 {len(out.get('applied', []))} 条修改（errors={len(out.get('errors', []))}）")
+
+            # 3) 复查门禁
+            rawN, invN, conflictsN, statsN = fetch_and_gate()
+            new_score = conflicts_score(conflictsN)
+            rb, why = Checkpoint.should_rollback(cur_stats, statsN, cur_conflicts, conflictsN)
+            if rb:
+                log(f"第 {r} 轮恶化（{why}），回滚")
+                res = ckpt.rollback()
+                rollback_notes.append(f"第 {r} 轮回滚：{why}（恢复 {res['restored']} 条）")
+                rawR, invR, conflictsR, statsR = fetch_and_gate()
+                cur_inv, cur_conflicts, cur_stats = invR, conflictsR, statsR
+                cur_score = conflicts_score(conflictsR)
+            else:
+                log(f"第 {r} 轮改善（{why}），继续")
+                cur_inv, cur_conflicts, cur_stats = invN, conflictsN, statsN
+                cur_score = new_score
+            if cur_stats["conflicts_total"] == 0:
+                log("冲突清零，提前结束")
+                break
+
+        # ---------------- 收尾 ----------------
+        a_full = cropper.full_board("after")
+        a_conflicts_json = conflicts_to_json(cur_conflicts)
+        (run_dir / "changes.json").write_text(
+            json.dumps(all_changes, ensure_ascii=False, indent=1), encoding="utf-8")
+
+        result = WorkflowResult(
+            project=str(project),
+            before={"stats": stats0, "score": score0, "conflicts": b_conflicts_json,
+                    "full_img": b_full.name},
+            after={"stats": cur_stats, "score": cur_score, "conflicts": a_conflicts_json,
+                   "full_img": a_full.name},
+            applied_total=applied_total,
+            rollback_notes=rollback_notes,
+            improved=cur_stats["conflicts_total"] < stats0["conflicts_total"],
+        )
+    finally:
+        if not keep_open:
+            bridge.close_pcb(ctx)
+            log("会话已关闭")
+
+    (run_dir / "workflow.log").write_text("\n".join(log_lines), encoding="utf-8")
+    (run_dir / "result.json").write_text(
+        json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    # ---------------- 报告 ----------------
+    from .report import generate_report
+    report = generate_report(
+        run_dir, project,
+        stats0, cur_stats, b_conflicts_json, a_conflicts_json,
+        b_full.name, a_full.name, rounds=len(rollback_notes) + 1,
+        rollback_notes=rollback_notes)
+    result["report"] = str(report)
+    log(f"报告已生成: {report}")
+    return result
