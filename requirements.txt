@@ -1,0 +1,4 @@
+# Python 3.10+；建议 python3 -m venv .venv
+openai>=1.0
+pillow>=10.0
+PyYAML>=6.0
