@@ -2,6 +2,12 @@
 
 命令行入口：
   .venv/bin/python main.py --project tests/fixtures/示例工程_快速入门.eprj2
+
+退出码契约（供上游 Agent / CI 串联）：
+  0 = 成功且硬冲突清零（含 prepare-only 成功）
+  1 = 运行失败（CLI/工程/参数错误）
+  2 = 成功执行但仍有遗留冲突
+  3 = 磁盘看门狗截停
 """
 from __future__ import annotations
 
@@ -38,6 +44,11 @@ def main() -> int:
     ap.add_argument("--polish-pass", action="store_true",
                     help="硬冲突清零后追加 1 轮朝向规范化 + VLM 可读性精修"
                          "（引入新硬冲突会被事务回滚自动拦截）")
+    ap.add_argument("--annotate-headers", action="store_true",
+                    help="识别排针/接口器件，按真实网络名自动补全功能标识丝印"
+                         "（$1N 内部网络名跳过；新丝印经门禁自检，冲突即推离或放弃）")
+    ap.add_argument("--json-out", default=None,
+                    help="结构化结果 JSON 输出路径（供上游 Agent/CI 解析）")
     args = ap.parse_args()
 
     sections = tuple(s.strip() for s in args.sections.split(",") if s.strip())
@@ -56,7 +67,8 @@ def main() -> int:
                      debug=args.debug, keep_open=args.keep_open,
                      prepare_only=args.prepare_only, review_dir=args.review_dir,
                      no_report=args.no_report, sections=sections,
-                     polish_pass=args.polish_pass)
+                     polish_pass=args.polish_pass,
+                     annotate_headers=args.annotate_headers)
     except DiskGuardTrip as e:
         print(f"\n⛔ 磁盘看门狗截停：{e}")
         return 3
@@ -68,12 +80,21 @@ def main() -> int:
     print("\n========== 结果 ==========")
     print(f"冲突: {b['conflicts_total']} → {a['conflicts_total']}"
           f"  改善={result['improved']}  执行修改={result['applied_total']} 条")
+    if result.get("header_annotations"):
+        print(f"功能丝印补全: {result['header_annotations']}")
+    if args.json_out:
+        import json
+        Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.json_out).write_text(
+            json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(f"结构化结果: {args.json_out}")
     if result.get("prepare_only"):
         print(f"审查输入: {result['review_input']}")
         return 0
     if result.get("report"):
         print(f"报告: {result['report']}")
-    return 0
+    # 退出码契约：0=清零通过；2=仍有遗留冲突
+    return 0 if a["conflicts_total"] == 0 else 2
 
 
 if __name__ == "__main__":
