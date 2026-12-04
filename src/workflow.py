@@ -31,7 +31,9 @@ def run(project: str | Path,
         no_vlm: bool = False,
         cli: str = "lceda-pro",
         debug: bool = False,
-        keep_open: bool = False) -> WorkflowResult:
+        keep_open: bool = False,
+        prepare_only: bool = False,
+        review_dir: str | Path | None = None) -> WorkflowResult:
     """跑一轮完整闭环。vlm_config/vlm_model 为 None 时读项目根 config.yaml。"""
     from .checkpoint import Checkpoint  # 局部导入避免循环
     run_dir = Path(run_dir)
@@ -90,6 +92,30 @@ def run(project: str | Path,
         cur_stats, cur_conflicts, cur_inv, cur_score = stats0, conflicts0, inv0, score0
         applied_total = 0
 
+        if prepare_only:
+            # 只出基线 + 局部红框图，把冲突与图路径交给外部视觉审查
+            crops = cropper.crops_for_conflicts(conflicts0, inv0, "baseline")
+            info = {
+                "conflicts": b_conflicts_json,
+                "stats": stats0,
+                "crops": [{"annotated": str(p), "conflict_ids":
+                           [f"{c.type}:{c.silk_id}->{c.other_id}" for c in cluster]}
+                          for _crop, cluster, p in crops],
+            }
+            (run_dir / "vlm_review_input.json").write_text(
+                json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
+            log(f"prepare-only 完成：{stats0['conflicts_total']} 冲突，"
+                f"{len(crops)} 张红框图，审查输入见 vlm_review_input.json")
+            result = WorkflowResult(project=str(project), before={"stats": stats0},
+                                    after={"stats": stats0}, applied_total=0,
+                                    rollback_notes=[], improved=None,
+                                    prepare_only=True,
+                                    review_input=str(run_dir / "vlm_review_input.json"))
+            (run_dir / "workflow.log").write_text("\n".join(log_lines), encoding="utf-8")
+            (run_dir / "result.json").write_text(
+                json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+            return result
+
         # ---------------- 迭代轮 ----------------
         for r in range(1, max_rounds + 1):
             log(f"===== 第 {r} 轮 =====")
@@ -98,7 +124,19 @@ def run(project: str | Path,
             tag = f"r{r}"
             crops = cropper.crops_for_conflicts(cur_conflicts, cur_inv, tag)
             log(f"局部裁剪簇: {len(crops)} 簇")
-            if vlm and review_prompt:
+            injected = None
+            if review_dir:
+                fp = Path(review_dir) / f"vlm_review_r{r}.json"
+                if fp.exists():
+                    injected = json.loads(fp.read_text(encoding="utf-8"))
+                    log(f"使用注入的视觉审查: {fp.name}")
+            if injected is not None:
+                review = injected
+                (run_dir / f"vlm_review_r{r}.json").write_text(
+                    json.dumps(review, ensure_ascii=False, indent=1), encoding="utf-8")
+                proposals = adj.vlm_proposals(review, cur_inv)
+                log(f"视觉审查建议 {len(proposals)} 条")
+            elif vlm and review_prompt:
                 review_items = []
                 for crop, cluster, annotated in crops:
                     review = vlm.review(review_prompt, [annotated])

@@ -1,0 +1,98 @@
+[
+ {
+  "designator": "R1",
+  "id": "e30-e13",
+  "note": "silk_over_pad",
+  "to": {
+   "id": "e30-e13",
+   "kind": "designator",
+   "x": 489.81,
+   "y": -1088.89,
+   "rotation": 0
+  }
+ },
+ {
+  "designator": "R2",
+  "id": "e32-e13",
+  "note": "silk_over_silk(pending)",
+  "to": {
+   "id": "e32-e13",
+   "kind": "designator",
+   "x": 1784.5,
+   "y": -1515.75,
+   "rotation": 0
+  }
+ },
+ {
+  "designator": "R3",
+  "id": "e34-e16",
+  "note": "rotation_weird",
+  "to": {
+   "id": "e34-e16",
+   "kind": "designator",
+   "x": 1741.5,
+   "y": -2126.46,
+   "rotation": 135
+  }
+ },
+ {
+  "designator": "C1",
+  "id": "e90-e19",
+  "note": "moved/silk_out_board",
+  "to": {
+   "id": "e90-e19",
+   "kind": "designator",
+   "x": 1645.39,
+   "y": -1690.24,
+   "rotation": 0
+  }
+ },
+ {
+  "designator": "C2",
+  "id": "e92-e19",
+  "note": "silk_over_silk",
+  "to": {
+   "id": "e92-e19",
+   "kind": "designator",
+   "x": 1435.39,
+   "y": -1630.24,
+   "rotation": 0
+  }
+ },
+ {
+  "designator": "D1",
+  "id": "e26-e18",
+  "note": "silk_over_silk(pending)",
+  "to": {
+   "id": "e26-e18",
+   "kind": "designator",
+   "x": 505.16,
+   "y": -908.27,
+   "rotation": 0
+  }
+ },
+ {
+  "designator": "R5",
+  "id": "e68-e18",
+  "note": "silk_over_silk",
+  "to": {
+   "id": "e68-e18",
+   "kind": "designator",
+   "x": 490.16,
+   "y": -1614.87,
+   "rotation": 0
+  }
+ },
+ {
+  "designator": "C5",
+  "id": "e94-e15",
+  "note": "moved/silk_out_board",
+  "to": {
+   "id": "e94-e15",
+   "kind": "designator",
+   "x": 1084.17,
+   "y": -655.08,
+   "rotation": 0
+  }
+ }
+]

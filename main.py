@@ -27,6 +27,10 @@ def main() -> int:
     ap.add_argument("--cli", default="lceda-pro", help="CLI 可执行名/路径")
     ap.add_argument("--debug", action="store_true", help="打印每次 CLI 调用")
     ap.add_argument("--keep-open", action="store_true", help="调试：结束时保留编辑器会话")
+    ap.add_argument("--prepare-only", action="store_true",
+                    help="只做基线读取+局部红框图，产出 vlm_review_input.json 供视觉审查")
+    ap.add_argument("--review-dir", default=None,
+                    help="视觉审查目录：每轮读取其中的 vlm_review_r<N>.json 作为审查建议")
     args = ap.parse_args()
 
     run_dir = args.run_dir or f"out/run_{__import__('time').strftime('%Y%m%d_%H%M%S')}"
@@ -35,7 +39,8 @@ def main() -> int:
                      max_rounds=args.max_rounds,
                      vlm_config=args.vlm_config, vlm_model=args.vlm_model,
                      no_vlm=args.no_vlm, cli=args.cli,
-                     debug=args.debug, keep_open=args.keep_open)
+                     debug=args.debug, keep_open=args.keep_open,
+                     prepare_only=args.prepare_only, review_dir=args.review_dir)
     except DiskGuardTrip as e:
         print(f"\n⛔ 磁盘看门狗截停：{e}")
         return 3
@@ -47,6 +52,9 @@ def main() -> int:
     print("\n========== 结果 ==========")
     print(f"冲突: {b['conflicts_total']} → {a['conflicts_total']}"
           f"  改善={result['improved']}  执行修改={result['applied_total']} 条")
+    if result.get("prepare_only"):
+        print(f"审查输入: {result['review_input']}")
+        return 0
     print(f"报告: {result['report']}")
     return 0
 

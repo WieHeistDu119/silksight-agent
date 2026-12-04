@@ -185,8 +185,15 @@ def shrink(r: tuple, m: float) -> tuple:
 # --------------------------------------------------------------------- #
 def check_conflicts(inv: PcbInventory,
                     min_overlap_area: float = 25.0,
-                    board_tol: float = 1.0) -> tuple[list[Conflict], dict]:
-    """跑 4 类硬门禁。返回 (冲突列表, 统计)。"""
+                    board_tol: float = 1.0,
+                    annotation_outside_margin: float = 100.0,
+                    ) -> tuple[list[Conflict], dict]:
+    """跑 4 类硬门禁。返回 (冲突列表, 统计)。
+
+    annotation_outside_margin：独立注释文本（kind=string）整体在板框外且距板框
+    超过该 margin(mil) 时，视为"有意放在板外的说明文字"，不记入硬冲突
+    （设计意图明确；位号 designator 永远视为冲突）。设为 0 可全部记为冲突。
+    """
     conflicts: list[Conflict] = []
     silks = [s for s in inv.all_silks if not s.lock]
 
@@ -230,8 +237,14 @@ def check_conflicts(inv: PcbInventory,
 
     # 4. 越出板框
     for s in silks:
-        if not rect_inside(s.bbox, inv.board_bbox, tol=board_tol):
-            conflicts.append(Conflict(
+        if rect_inside(s.bbox, inv.board_bbox, tol=board_tol):
+            continue
+        # 独立注释文本整体远离板框 → 降级为 info（不计硬冲突）
+        if (annotation_outside_margin > 0 and s.kind == "string"
+                and not rect_overlap(s.bbox,
+                                     expand(inv.board_bbox, annotation_outside_margin))):
+            continue
+        conflicts.append(Conflict(
                 type="silk_out_board", silk_id=s.id, silk_label=s.label,
                 other_id=inv.board_outline_id, overlap_area=0.0,
                 detail=f"丝印『{s.label}』越出板框 "

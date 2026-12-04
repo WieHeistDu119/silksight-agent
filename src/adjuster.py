@@ -30,12 +30,17 @@ class MoveProposal:
 # 启发式建议器
 # --------------------------------------------------------------------- #
 def heuristic_proposals(conflicts: list[Conflict], inv: PcbInventory) -> list[MoveProposal]:
-    """为每类冲突生成确定性调整建议（每轮只动一半冲突 silk，避免振荡）。"""
+    """为每类冲突生成确定性调整建议。
+
+    pending：已给出提案的目标包围盒列表，让后续提案把前面的目标位
+    也当作占用者（提案互识），避免一轮内互相制造新冲突。
+    """
     silk_by_id = {s.id: s for s in inv.all_silks}
     obs_by_id: dict[str, Obstacle] = {o.id: o for o in inv.pads + inv.vias}
     silk_all = [s for s in inv.all_silks if not s.lock]
     proposals: list[MoveProposal] = []
     seen: set[str] = set()
+    pending: list[tuple] = []
 
     for c in conflicts:
         s = silk_by_id.get(c.silk_id)
@@ -45,7 +50,7 @@ def heuristic_proposals(conflicts: list[Conflict], inv: PcbInventory) -> list[Mo
         if c.type == "silk_over_pad":
             p = obs_by_id.get(c.other_id)
             if p:
-                prop = _push_away(s, p.bbox, inv, silk_all, seen)
+                prop = _push_away(s, p.bbox, inv, silk_all, seen, pending)
                 if prop:
                     proposals.append(prop)
                     continue
@@ -53,7 +58,7 @@ def heuristic_proposals(conflicts: list[Conflict], inv: PcbInventory) -> list[Mo
         elif c.type == "silk_over_via":
             v = obs_by_id.get(c.other_id)
             if v:
-                prop = _push_away(s, v.bbox, inv, silk_all, seen)
+                prop = _push_away(s, v.bbox, inv, silk_all, seen, pending)
                 if prop:
                     proposals.append(prop)
                     continue
@@ -62,19 +67,19 @@ def heuristic_proposals(conflicts: list[Conflict], inv: PcbInventory) -> list[Mo
             other = silk_by_id.get(c.other_id)
             if other and s.kind == "designator":
                 # 位号被压：把位号挪到所属器件正上方空白
-                prop = _place_above_component(s, inv, silk_all, seen)
+                prop = _place_above_component(s, inv, silk_all, seen, pending)
                 if prop:
                     proposals.append(prop)
                     continue
             # 独立文本互叠：沿两者中心连线推开
             if other:
-                prop = _separate(s, other, inv, silk_all, seen)
+                prop = _separate(s, other, inv, silk_all, seen, pending)
                 if prop:
                     proposals.append(prop)
                     continue
 
         elif c.type == "silk_out_board":
-            prop = _move_into_board(s, inv, silk_all, seen)
+            prop = _move_into_board(s, inv, silk_all, seen, pending)
             if prop:
                 proposals.append(prop)
                 continue
@@ -86,7 +91,8 @@ def _bbox_of(item) -> tuple:
 
 
 def _try_position(s: SilkItem, x: float, y: float, inv: PcbInventory,
-                  silk_all: list[SilkItem], seen: set[str]) -> Optional[MoveProposal]:
+                  silk_all: list[SilkItem], seen: set[str],
+                  pending: list[tuple]) -> Optional[MoveProposal]:
     """试算把 s 移到 (x,y)（中心对齐原包围盒中心）后是否清白。"""
     w = s.bbox[2] - s.bbox[0]
     h = s.bbox[3] - s.bbox[1]
@@ -104,13 +110,19 @@ def _try_position(s: SilkItem, x: float, y: float, inv: PcbInventory,
             continue
         if rect_overlap(shrink(nb, 2), shrink(other.bbox, 2)) > 25:
             return None
+    # 提案互识：前面提案的目标位也算占用
+    for pb in pending:
+        if rect_overlap(shrink(nb, 2), shrink(pb, 2)) > 25:
+            return None
     # 保持原锚点语义：编辑器 x,y 是文本锚点；用中心平移量近似
+    pending.append(nb)
     return MoveProposal(silk_id=s.id, kind=s.kind, x=s.x + dx, y=s.y + dy,
                         rotation=None, reason="启发式推离")
 
 
 def _push_away(s: SilkItem, obstacle: tuple, inv: PcbInventory,
-               silk_all: list[SilkItem], seen: set[str]) -> Optional[MoveProposal]:
+               silk_all: list[SilkItem], seen: set[str],
+               pending: list[tuple]) -> Optional[MoveProposal]:
     """沿 主轴方向把丝印推到障碍外侧 20mil。"""
     cx = (s.bbox[0] + s.bbox[2]) / 2
     cy = (s.bbox[1] + s.bbox[3]) / 2
@@ -126,7 +138,7 @@ def _push_away(s: SilkItem, obstacle: tuple, inv: PcbInventory,
         (obstacle[0] - w / 2 - 20, cy),   # 障碍左侧
     ]
     for x, y in candidates:
-        prop = _try_position(s, x, y, inv, silk_all, seen)
+        prop = _try_position(s, x, y, inv, silk_all, seen, pending)
         if prop:
             seen.add(s.id)
             return prop
@@ -134,7 +146,8 @@ def _push_away(s: SilkItem, obstacle: tuple, inv: PcbInventory,
 
 
 def _separate(s: SilkItem, other: SilkItem, inv: PcbInventory,
-              silk_all: list[SilkItem], seen: set[str]) -> Optional[MoveProposal]:
+              silk_all: list[SilkItem], seen: set[str],
+              pending: list[tuple]) -> Optional[MoveProposal]:
     cx = (s.bbox[0] + s.bbox[2]) / 2
     cy = (s.bbox[1] + s.bbox[3]) / 2
     ox = (other.bbox[0] + other.bbox[2]) / 2
@@ -149,7 +162,7 @@ def _separate(s: SilkItem, other: SilkItem, inv: PcbInventory,
         (ox - w, cy),
     ]
     for x, y in candidates:
-        prop = _try_position(s, x, y, inv, silk_all, seen)
+        prop = _try_position(s, x, y, inv, silk_all, seen, pending)
         if prop:
             seen.add(s.id)
             return prop
@@ -157,7 +170,8 @@ def _separate(s: SilkItem, other: SilkItem, inv: PcbInventory,
 
 
 def _place_above_component(s: SilkItem, inv: PcbInventory,
-                           silk_all: list[SilkItem], seen: set[str]) -> Optional[MoveProposal]:
+                           silk_all: list[SilkItem], seen: set[str],
+                           pending: list[tuple]) -> Optional[MoveProposal]:
     comp = next((c for c in inv.components if c["id"] == s.parent), None)
     if comp:
         h = s.bbox[3] - s.bbox[1]
@@ -166,7 +180,7 @@ def _place_above_component(s: SilkItem, inv: PcbInventory,
         cx, top = comp["x"], comp["y"] + 80
         candidates = [(cx, top + h / 2 + 15), (cx - w, comp["y"]), (cx + w, comp["y"])]
         for x, y in candidates:
-            prop = _try_position(s, x, y, inv, silk_all, seen)
+            prop = _try_position(s, x, y, inv, silk_all, seen, pending)
             if prop:
                 seen.add(s.id)
                 return prop
@@ -174,7 +188,8 @@ def _place_above_component(s: SilkItem, inv: PcbInventory,
 
 
 def _move_into_board(s: SilkItem, inv: PcbInventory,
-                     silk_all: list[SilkItem], seen: set[str]) -> Optional[MoveProposal]:
+                     silk_all: list[SilkItem], seen: set[str],
+                     pending: list[tuple]) -> Optional[MoveProposal]:
     """越界丝印：钳位到板内边缘。"""
     w = s.bbox[2] - s.bbox[0]
     h = s.bbox[3] - s.bbox[1]
