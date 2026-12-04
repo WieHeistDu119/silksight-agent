@@ -195,9 +195,9 @@ def run(project: str | Path,
         result = WorkflowResult(
             project=str(project),
             before={"stats": stats0, "score": score0, "conflicts": b_conflicts_json,
-                    "full_img": b_full.name},
+                    "full_img": "crops/before_full.png"},
             after={"stats": cur_stats, "score": cur_score, "conflicts": a_conflicts_json,
-                   "full_img": a_full.name},
+                   "full_img": "crops/after_full.png"},
             applied_total=applied_total,
             rollback_notes=rollback_notes,
             improved=cur_stats["conflicts_total"] < stats0["conflicts_total"],
@@ -216,7 +216,8 @@ def run(project: str | Path,
     report = generate_report(
         run_dir, project,
         stats0, cur_stats, b_conflicts_json, a_conflicts_json,
-        b_full.name, a_full.name, rounds=len(rollback_notes) + 1,
+        "crops/before_full.png", "crops/after_full.png",
+        rounds=len(all_changes),          # 实际执行的修改轮数
         rollback_notes=rollback_notes)
     result["report"] = str(report)
     log(f"报告已生成: {report}")

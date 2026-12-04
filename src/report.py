@@ -56,6 +56,17 @@ def generate_report(run_dir: str | Path,
                     rounds: int = 1,
                     rollback_notes: list[str] | None = None) -> Path:
     """crop_sections: 预先拼好的 HTML 片段（每簇一行前后对比图）。"""
+    # 硬校验：报告引用的每个 <img> 相对路径都必须真实存在（防断链）
+    run_dir = Path(run_dir)
+    for ref in (b_full, a_full):
+        if not (run_dir / ref).is_file():
+            raise FileNotFoundError(f"report.html 引用的图片不存在: {run_dir / ref}")
+    import re
+    for m in re.finditer(r'src="([^"]+)"', crop_sections or ""):
+        ref = m.group(1)
+        if not ref.startswith(("http:", "https:", "data:")) \
+                and not (run_dir / ref).is_file():
+            raise FileNotFoundError(f"report.html crop 片段引用的图片不存在: {run_dir / ref}")
     types = sorted(set(before_stats.get("conflicts_by_type", {}) |
                        after_stats.get("conflicts_by_type", {})))
     rows = ""
