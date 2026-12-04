@@ -1,0 +1,14 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# 运行产物
+out/
+results/
+.watchdog/
+
+# 编辑器临时文件
+*.eprj2-shm
+*.eprj2-wal
+*.blend1
