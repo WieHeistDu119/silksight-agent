@@ -35,6 +35,9 @@ def main() -> int:
                     help="报告包含的段（逗号分隔，可自由增删）：summary,diff,crops,unresolved,details")
     ap.add_argument("--no-report", action="store_true",
                     help="只改板子不出网页报告（仍写 result.json / changes.json / workflow.log）")
+    ap.add_argument("--polish-pass", action="store_true",
+                    help="硬冲突清零后追加 1 轮朝向规范化 + VLM 可读性精修"
+                         "（引入新硬冲突会被事务回滚自动拦截）")
     args = ap.parse_args()
 
     sections = tuple(s.strip() for s in args.sections.split(",") if s.strip())
@@ -52,7 +55,8 @@ def main() -> int:
                      no_vlm=args.no_vlm, cli=args.cli,
                      debug=args.debug, keep_open=args.keep_open,
                      prepare_only=args.prepare_only, review_dir=args.review_dir,
-                     no_report=args.no_report, sections=sections)
+                     no_report=args.no_report, sections=sections,
+                     polish_pass=args.polish_pass)
     except DiskGuardTrip as e:
         print(f"\n⛔ 磁盘看门狗截停：{e}")
         return 3

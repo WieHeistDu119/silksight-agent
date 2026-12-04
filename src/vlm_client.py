@@ -50,6 +50,12 @@ def load_config(path: str | Path = "config.yaml", name: Optional[str] = None) ->
     ), cfg.get("review_prompt", "")
 
 
+def load_polish_prompt(path: str | Path = "config.yaml") -> str:
+    """读取可读性/对齐精修（polish-pass）提示词；缺失返回空串。"""
+    cfg = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    return cfg.get("polish_prompt", "")
+
+
 class VLMClient:
     """OpenAI 兼容多模态客户端。"""
 

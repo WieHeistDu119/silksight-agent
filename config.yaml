@@ -51,3 +51,17 @@ review_prompt: |
   ]}
 
   注意：位移应让丝印完整落在空白处，不压焊盘/过孔/其他丝印，且不越出板框。
+
+# polish-pass（硬冲突清零后的可读性/对齐精修轮）提示词
+polish_prompt: |
+  你是 PCB 丝印可读性精修专家。硬冲突已全部清零，请从可读性角度审查整板：
+  1. 倒置/斜放的位号（读图方向混乱）；
+  2. 丝印与器件本体的对齐关系（位号应紧邻所属器件、方向与器件一致）；
+  3. 过密/过远的位号布局（在不引入任何新冲突的前提下微调）。
+  提示词末尾附有【图中编号说明】映射表，"silk_id" 必须逐字使用映射表中的值。
+  只输出 JSON（不要 markdown 代码块），格式与审查相同：
+  {"items": [{"no": 1, "verdict": "conflict", "reason": "一句话理由",
+              "suggestion": {"silk_id": "...", "action": "move|rotate|move+rotate",
+                             "dx_mil": 0, "dy_mil": 0, "rotation": null}}]}
+  verdict=conflict 表示建议修改；acceptable/false_positive 表示保持不动。
+  若整板已无需精修，输出 {"items": []}。

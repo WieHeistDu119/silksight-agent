@@ -206,6 +206,20 @@ def _move_into_board(s: SilkItem, inv: PcbInventory,
 
 
 # --------------------------------------------------------------------- #
+# 朝向规范化提案（polish-pass）
+# --------------------------------------------------------------------- #
+def normalization_proposals(findings: list[dict]) -> list[MoveProposal]:
+    """把 orientation_findings 转成 rotation-only 提案（位置不变）。"""
+    out: list[MoveProposal] = []
+    for f in findings:
+        out.append(MoveProposal(
+            silk_id=f["silk_id"], kind=f.get("kind", "string"),
+            x=None, y=None, rotation=f["suggested_rotation"],
+            reason=f"朝向规范化: {f.get('reason', '')}"))
+    return out
+
+
+# --------------------------------------------------------------------- #
 # VLM 建议 → MoveProposal
 # --------------------------------------------------------------------- #
 def vlm_proposals(review: dict, inv: PcbInventory) -> list[MoveProposal]:

@@ -14,7 +14,7 @@ from pathlib import Path
 from . import adjuster as adj
 from .checkpoint import Checkpoint
 from .geometry_gate import (check_conflicts, conflicts_score, conflicts_to_json,
-                            parse_inventory)
+                            orientation_findings, parse_inventory)
 from .lceda_bridge import LcedaBridge, LcedaError, SessionContext
 from .report import CropRow, SECTIONS_ALL
 from .visual_cropper import VisualCropper, legend_for_crops, legend_text
@@ -22,6 +22,15 @@ from .visual_cropper import VisualCropper, legend_for_crops, legend_text
 
 class WorkflowResult(dict):
     """run() 的结构化结果，字段见 run() 尾部。"""
+
+
+def _serialize(props: list) -> list[dict]:
+    """MoveProposal → apply_silk_changes.js 的 changes 参数（None=不改该项）。"""
+    return [{"id": p.silk_id, "kind": p.kind,
+             "x": None if p.x is None else round(p.x, 2),
+             "y": None if p.y is None else round(p.y, 2),
+             "rotation": None if p.rotation is None else round(p.rotation, 2)}
+            for p in props]
 
 
 def run(project: str | Path,
@@ -172,10 +181,7 @@ def run(project: str | Path,
 
             # 2) 快照 → 执行
             ckpt.capture(cur_inv, round_no=r, stats=cur_stats)
-            changes = [{"id": p.silk_id, "kind": p.kind, "x": round(p.x, 2),
-                        "y": round(p.y, 2),
-                        "rotation": None if p.rotation is None else round(p.rotation, 2)}
-                       for p in proposals]
+            changes = _serialize(proposals)
             out = bridge.invoke_file(ctx.session_id,
                                      Path(__file__).parent / "js" / "apply_silk_changes.js",
                                      args={"changes": changes, "save": True})
@@ -202,6 +208,61 @@ def run(project: str | Path,
             if cur_stats["conflicts_total"] == 0:
                 log("冲突清零，提前结束")
                 break
+
+        # ---------------- polish-pass：朝向规范化 + 可读性精修（可选） ----------------
+        if polish_pass and cur_stats["conflicts_total"] == 0:
+            findings = orientation_findings(cur_inv)
+            props: list[adj.MoveProposal] = adj.normalization_proposals(findings)
+            log(f"polish: 朝向规范化建议 {len(props)} 条")
+            polish_prompt = ""
+            if vlm:
+                try:
+                    from .vlm_client import load_polish_prompt
+                    polish_prompt = load_polish_prompt(
+                        Path(vlm_config or Path(__file__).parent.parent / "config.yaml"))
+                except Exception:  # noqa: BLE001
+                    polish_prompt = ""
+            if vlm and polish_prompt:
+                p_full = cropper.full_board("polish")
+                comp_desig = {c["id"]: c.get("designator") or c["id"]
+                              for c in cur_inv.components}
+                roster = "【丝印花名册】（silk_id 必须逐字取自本表）\n" + "\n".join(
+                    f"- 「{s.label}」silk_id={s.id}"
+                    f"（{'位号' if s.kind == 'designator' else '文本'}，"
+                    f"器件 {comp_desig.get(s.parent, '?')}，当前 {s.rotation:g}°）"
+                    for s in cur_inv.all_silks if not s.lock)
+                review = vlm.review(polish_prompt + "\n\n" + roster, [p_full])
+                vprops = adj.vlm_proposals(review, cur_inv)
+                log(f"polish: VLM 可读性建议 {len(vprops)} 条")
+                props += vprops
+                (run_dir / "vlm_review_polish.json").write_text(
+                    json.dumps(review, ensure_ascii=False, indent=1), encoding="utf-8")
+            if props:
+                ckpt.capture(cur_inv, round_no=99, stats=cur_stats)
+                out = bridge.invoke_file(
+                    ctx.session_id,
+                    Path(__file__).parent / "js" / "apply_silk_changes.js",
+                    args={"changes": _serialize(props), "save": True})
+                applied_total += len(out.get("applied", []))
+                all_changes.append({"round": "polish", "changes": _serialize(props),
+                                    "errors": out.get("errors", [])})
+                log(f"polish: 已执行 {len(out.get('applied', []))} 条"
+                    f"（errors={len(out.get('errors', []))}）")
+                rawP, invP, conflictsP, statsP = fetch_and_gate()
+                rb, why = Checkpoint.should_rollback(cur_stats, statsP,
+                                                     cur_conflicts, conflictsP)
+                if rb:   # polish 引入任何新硬冲突 → 既有事务机制拦截
+                    log(f"polish 引入新硬冲突（{why}），回滚")
+                    res = ckpt.rollback()
+                    rollback_notes.append(f"polish 轮回滚：{why}（恢复 {res['restored']} 条）")
+                    _r, cur_inv, cur_conflicts, cur_stats = fetch_and_gate()
+                    cur_score = conflicts_score(cur_conflicts)
+                else:
+                    log(f"polish 完成（{why}），采纳")
+                    cur_inv, cur_conflicts, cur_stats = invP, conflictsP, statsP
+                    cur_score = conflicts_score(cur_conflicts)
+        elif polish_pass:
+            log("polish-pass 跳过：硬冲突未清零，先解决冲突")
 
         # ---------------- 收尾 ----------------
         a_full = cropper.full_board("after")
@@ -243,6 +304,9 @@ def run(project: str | Path,
             applied_total=applied_total,
             rollback_notes=rollback_notes,
             improved=cur_stats["conflicts_total"] < stats0["conflicts_total"],
+            rounds=len(all_changes),
+            polish_applied=sum(len(b["changes"]) for b in all_changes
+                               if b.get("round") == "polish"),
         )
     finally:
         if not keep_open:

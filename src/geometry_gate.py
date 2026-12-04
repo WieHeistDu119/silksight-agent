@@ -278,3 +278,45 @@ def conflicts_score(conflicts: Iterable[Conflict]) -> float:
 
 def conflicts_to_json(conflicts: list[Conflict]) -> list[dict]:
     return [asdict(c) for c in conflicts]
+
+
+# --------------------------------------------------------------------- #
+# 朝向规范化（不属硬冲突，供 polish-pass 精修轮使用）
+# --------------------------------------------------------------------- #
+def normalize_rotation(r: float) -> float:
+    """把任意角度规范到 0°/90°（正读方向）。
+
+    规则（按 r mod 180 的就近轴取整）：≤45° 取 0（含 180° 倒置、45° 平局）；
+    45°~135° 取 90（含 270°/-90° 倒置、135° 平局）；>135° 取 0。
+    """
+    m = float(r) % 180.0
+    if m <= 45.0:
+        return 0.0
+    if m <= 135.0:
+        return 90.0
+    return 0.0
+
+
+def orientation_findings(inv: PcbInventory,
+                         tol: float = 0.5) -> list[dict]:
+    """检出不规范朝向（非 0°/90°，含倒置 180°/270° 与斜角 45°/135° 等）。
+
+    返回 [{silk_id, kind, label, rotation, suggested_rotation, reason}]。
+    这是可读性精修建议（polish-pass），不算硬冲突、不参与回滚判定。
+    """
+    findings: list[dict] = []
+    for s in inv.all_silks:
+        if s.lock:
+            continue
+        r = s.rotation % 360.0
+        if abs(r) <= tol or abs(r - 90.0) <= tol:
+            continue  # 0° 或 90°：已规范（-90/270 属倒置，另行规范为 90）
+        findings.append({
+            "silk_id": s.id,
+            "kind": s.kind,
+            "label": s.label,
+            "rotation": s.rotation,
+            "suggested_rotation": normalize_rotation(s.rotation),
+            "reason": f"朝向 {s.rotation:g}° 不规范（应为 0°/90°）",
+        })
+    return findings
