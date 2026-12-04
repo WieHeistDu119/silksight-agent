@@ -16,6 +16,7 @@ from .checkpoint import Checkpoint
 from .geometry_gate import (check_conflicts, conflicts_score, conflicts_to_json,
                             parse_inventory)
 from .lceda_bridge import LcedaBridge, LcedaError, SessionContext
+from .report import CropRow, SECTIONS_ALL
 from .visual_cropper import VisualCropper
 
 
@@ -33,7 +34,11 @@ def run(project: str | Path,
         debug: bool = False,
         keep_open: bool = False,
         prepare_only: bool = False,
-        review_dir: str | Path | None = None) -> WorkflowResult:
+        review_dir: str | Path | None = None,
+        no_report: bool = False,
+        sections: tuple = ("summary", "diff", "crops", "unresolved", "details"),
+        polish_pass: bool = False,
+        annotate_headers: bool = False) -> WorkflowResult:
     """跑一轮完整闭环。vlm_config/vlm_model 为 None 时读项目根 config.yaml。"""
     from .checkpoint import Checkpoint  # 局部导入避免循环
     run_dir = Path(run_dir)
@@ -91,6 +96,11 @@ def run(project: str | Path,
 
         cur_stats, cur_conflicts, cur_inv, cur_score = stats0, conflicts0, inv0, score0
         applied_total = 0
+
+        # 报告 crops 段需要基线局部图（与 after 同取景对比）；no_report 时跳过省截图
+        want_crops = (not no_report) and "crops" in sections
+        baseline_crops = (cropper.crops_for_conflicts(conflicts0, inv0, "baseline")
+                          if want_crops else [])
 
         if prepare_only:
             # 只出基线 + 局部红框图，把冲突与图路径交给外部视觉审查
@@ -192,6 +202,31 @@ def run(project: str | Path,
         (run_dir / "changes.json").write_text(
             json.dumps(all_changes, ensure_ascii=False, indent=1), encoding="utf-8")
 
+        # 局部显微镜 after 侧：与 baseline 相同取景再截一次，绿框=已解决
+        crop_rows = []
+        if want_crops:
+            moved_ids = {ch["id"] for batch in all_changes for ch in batch["changes"]}
+            label_by_id = {s.id: s.label for s in inv0.all_silks}
+            still_ids = {c.silk_id for c in cur_conflicts}
+            for n, (crop, cluster, _img) in enumerate(baseline_crops, 1):
+                width = crop.viewport[2] - crop.viewport[0]
+                ac = cropper.crop_region(crop.center, width, f"after_cluster{n:02d}")
+                cropper.annotate_after(ac, cluster, cur_conflicts, cur_inv,
+                                       f"after_cluster{n:02d}")
+                cl_ids = [c.silk_id for c in cluster]
+                moved = sorted({label_by_id[i] for i in cl_ids if i in moved_ids})
+                still = sorted({label_by_id[i] for i in cl_ids if i in still_ids})
+                if still:
+                    summary = f"仍有冲突未解决：{'、'.join(still)}"
+                elif moved:
+                    summary = f"已将 {'、'.join(moved)} 移离冲突区域，本簇冲突清零"
+                else:
+                    summary = "本簇未做移动（判定为可接受/误报）"
+                crop_rows.append(CropRow(
+                    no=n, before_img=f"crops/baseline_cluster{n:02d}_annotated.png",
+                    after_img=f"crops/after_cluster{n:02d}_annotated.png",
+                    summary=summary, still_conflict=still))
+
         result = WorkflowResult(
             project=str(project),
             before={"stats": stats0, "score": score0, "conflicts": b_conflicts_json,
@@ -212,13 +247,20 @@ def run(project: str | Path,
         json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
 
     # ---------------- 报告 ----------------
-    from .report import generate_report
+    if no_report:
+        log("跳过报告生成（--no-report）")
+        return result
+    from .report import CropRow, generate_report
     report = generate_report(
         run_dir, project,
         stats0, cur_stats, b_conflicts_json, a_conflicts_json,
         "crops/before_full.png", "crops/after_full.png",
-        rounds=len(all_changes),          # 实际执行的修改轮数
-        rollback_notes=rollback_notes)
+        crop_rows=crop_rows, rounds=len(all_changes),
+        rollback_notes=rollback_notes, applied_changes=all_changes,
+        sections=sections)
+    result["report"] = str(report)
+    log(f"报告已生成: {report}")
+    return result
     result["report"] = str(report)
     log(f"报告已生成: {report}")
     return result

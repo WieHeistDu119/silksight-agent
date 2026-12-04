@@ -31,7 +31,18 @@ def main() -> int:
                     help="只做基线读取+局部红框图，产出 vlm_review_input.json 供视觉审查")
     ap.add_argument("--review-dir", default=None,
                     help="视觉审查目录：每轮读取其中的 vlm_review_r<N>.json 作为审查建议")
+    ap.add_argument("--sections", default="summary,diff,crops,unresolved,details",
+                    help="报告包含的段（逗号分隔，可自由增删）：summary,diff,crops,unresolved,details")
+    ap.add_argument("--no-report", action="store_true",
+                    help="只改板子不出网页报告（仍写 result.json / changes.json / workflow.log）")
     args = ap.parse_args()
+
+    sections = tuple(s.strip() for s in args.sections.split(",") if s.strip())
+    unknown = set(sections) - {"summary", "diff", "crops", "unresolved", "details"}
+    if unknown:
+        print(f"✘ 未知报告段: {', '.join(sorted(unknown))}"
+              f"（可选: summary,diff,crops,unresolved,details）")
+        return 1
 
     run_dir = args.run_dir or f"out/run_{__import__('time').strftime('%Y%m%d_%H%M%S')}"
     try:
@@ -40,7 +51,8 @@ def main() -> int:
                      vlm_config=args.vlm_config, vlm_model=args.vlm_model,
                      no_vlm=args.no_vlm, cli=args.cli,
                      debug=args.debug, keep_open=args.keep_open,
-                     prepare_only=args.prepare_only, review_dir=args.review_dir)
+                     prepare_only=args.prepare_only, review_dir=args.review_dir,
+                     no_report=args.no_report, sections=sections)
     except DiskGuardTrip as e:
         print(f"\n⛔ 磁盘看门狗截停：{e}")
         return 3
@@ -55,7 +67,8 @@ def main() -> int:
     if result.get("prepare_only"):
         print(f"审查输入: {result['review_input']}")
         return 0
-    print(f"报告: {result['report']}")
+    if result.get("report"):
+        print(f"报告: {result['report']}")
     return 0
 
 

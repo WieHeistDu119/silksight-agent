@@ -132,6 +132,34 @@ class VisualCropper:
         draw.rectangle([x, y - 22, x + 26, y], fill=color)
         draw.text((x + 6, y - 20), str(idx), fill="white", font=font)
 
+    def annotate_after(self, crop: Crop, cluster: list[Conflict],
+                       current_conflicts: list[Conflict], inv: PcbInventory,
+                       label: str) -> Path:
+        """after 侧标注：已解决的丝印画绿框，仍冲突的画黄框（红/黄编号同前）。"""
+        img = Image.open(crop.path).convert("RGB")
+        draw = ImageDraw.Draw(img)
+        font = load_font(18)
+
+        def mil2px(x: float, y: float) -> tuple:
+            vx0, vy0, vx1, vy1 = crop.viewport
+            px = (x - vx0) / (vx1 - vx0) * img.width
+            py = (vy1 - y) / (vy1 - vy0) * img.height
+            return px, py
+
+        silk_by_id = {s.id: s for s in inv.all_silks}
+        still_ids = {c.silk_id for c in current_conflicts}
+        for idx, c in enumerate(cluster, 1):
+            silk = silk_by_id.get(c.silk_id)
+            if silk is None:
+                continue
+            resolved = silk.id not in still_ids
+            color = (0, 170, 0) if resolved else (255, 170, 0)
+            self._draw_box(draw, silk.bbox, mil2px, color=color, width=3)
+            self._tag(draw, mil2px(silk.bbox[0], silk.bbox[3]), idx, color, font)
+        out = self.out_dir / f"{label}_annotated.png"
+        img.save(out)
+        return out
+
     # ------------------------------------------------------------------ #
     # 冲突 → 取景中心
     # ------------------------------------------------------------------ #
