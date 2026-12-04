@@ -12,6 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from . import adjuster as adj
+from .adjuster import serialize_proposals
 from .checkpoint import Checkpoint
 from .geometry_gate import (check_conflicts, conflicts_score, conflicts_to_json,
                             orientation_findings, parse_inventory)
@@ -22,15 +23,6 @@ from .visual_cropper import VisualCropper, legend_for_crops, legend_text
 
 class WorkflowResult(dict):
     """run() 的结构化结果，字段见 run() 尾部。"""
-
-
-def _serialize(props: list) -> list[dict]:
-    """MoveProposal → apply_silk_changes.js 的 changes 参数（None=不改该项）。"""
-    return [{"id": p.silk_id, "kind": p.kind,
-             "x": None if p.x is None else round(p.x, 2),
-             "y": None if p.y is None else round(p.y, 2),
-             "rotation": None if p.rotation is None else round(p.rotation, 2)}
-            for p in props]
 
 
 def run(project: str | Path,
@@ -181,7 +173,7 @@ def run(project: str | Path,
 
             # 2) 快照 → 执行
             ckpt.capture(cur_inv, round_no=r, stats=cur_stats)
-            changes = _serialize(proposals)
+            changes = serialize_proposals(proposals)
             out = bridge.invoke_file(ctx.session_id,
                                      Path(__file__).parent / "js" / "apply_silk_changes.js",
                                      args={"changes": changes, "save": True})
@@ -242,9 +234,9 @@ def run(project: str | Path,
                 out = bridge.invoke_file(
                     ctx.session_id,
                     Path(__file__).parent / "js" / "apply_silk_changes.js",
-                    args={"changes": _serialize(props), "save": True})
+                    args={"changes": serialize_proposals(props), "save": True})
                 applied_total += len(out.get("applied", []))
-                all_changes.append({"round": "polish", "changes": _serialize(props),
+                all_changes.append({"round": "polish", "changes": serialize_proposals(props),
                                     "errors": out.get("errors", [])})
                 log(f"polish: 已执行 {len(out.get('applied', []))} 条"
                     f"（errors={len(out.get('errors', []))}）")
@@ -263,6 +255,20 @@ def run(project: str | Path,
                     cur_score = conflicts_score(cur_conflicts)
         elif polish_pass:
             log("polish-pass 跳过：硬冲突未清零，先解决冲突")
+
+        # ---------------- 排针/接口功能丝印自动补全（可选） ----------------
+        header_summary = ""
+        if annotate_headers:
+            from .header_annotator import annotate_headers
+            log("annotate-headers: 识别接插件焊盘并补全网络名功能丝印…")
+            ann = annotate_headers(bridge, ctx, cur_inv,
+                                   js_dir=Path(__file__).parent / "js")
+            header_summary = ann.summary
+            log(f"annotate-headers: {header_summary}（校正 "
+                f"{len(ann.repositioned)} 条，errors={len(ann.errors)}）")
+            if ann.created or ann.deleted:
+                _r, cur_inv, cur_conflicts, cur_stats = fetch_and_gate()
+                cur_score = conflicts_score(cur_conflicts)
 
         # ---------------- 收尾 ----------------
         a_full = cropper.full_board("after")
@@ -307,6 +313,7 @@ def run(project: str | Path,
             rounds=len(all_changes),
             polish_applied=sum(len(b["changes"]) for b in all_changes
                                if b.get("round") == "polish"),
+            header_annotations=header_summary,
         )
     finally:
         if not keep_open:
@@ -321,7 +328,7 @@ def run(project: str | Path,
     if no_report:
         log("跳过报告生成（--no-report）")
         return result
-    from .report import CropRow, generate_report
+    from .report import generate_report
     report = generate_report(
         run_dir, project,
         stats0, cur_stats, b_conflicts_json, a_conflicts_json,

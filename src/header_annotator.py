@@ -63,7 +63,12 @@ def plan_annotations(inv: PcbInventory,
                      font_size: float = 40.0,
                      gap: float = 15.0,
                      max_per_component: int = 8) -> list[Annotation]:
-    """识别接插件焊盘并计算每个网络名文本的目标位置（不落任何修改）。"""
+    """识别接插件焊盘并计算每个网络名文本的目标位置（不落任何修改）。
+
+    接插件判定：位号前缀命中 CONNECTOR_PREFIXES（P/J/CN/DC/USB…，排针与
+    接口的通用命名），且焊盘带真实网络名。IC（U?/R?/C?）的 VCC/GND 焊盘
+    不在此列——只补接口语义标注，不对整板 IC 撒网。
+    """
     comp_by_id = {c["id"]: c for c in inv.components}
     # 器件 → 焊盘分组（焊盘 id 前缀 = 器件 id）
     pads_by_comp: dict[str, list[Obstacle]] = {}
@@ -77,9 +82,11 @@ def plan_annotations(inv: PcbInventory,
         comp = comp_by_id.get(comp_id)
         if not comp:
             continue
+        desig = (comp.get("designator") or "").upper()
+        if not desig.startswith(CONNECTOR_PREFIXES):
+            continue
         named = [p for p in pads
                  if p.net and not _INTERNAL_NET.match(p.net)]
-        # 接插件判定：≥2 焊盘且有真实网络名（排针/接口的天然特征）
         if len(pads) < 2 or not named:
             continue
         cx = sum(p.x for p in pads) / len(pads)
@@ -139,7 +146,6 @@ def annotate_headers(bridge: LcedaBridge, ctx: SessionContext,
         a.created_id = cre["id"]
         a.x, a.y = cre["requested"]["x"], cre["requested"]["y"]
         result.created.append(a)
-        created_by_text.setdefault(a.text, []).append(a)
 
     if not created_items:
         return result
@@ -171,10 +177,28 @@ def annotate_headers(bridge: LcedaBridge, ctx: SessionContext,
         inv2 = parse_inventory(raw)
 
     # 门禁自检：新丝印引入的冲突 → 先推离一次
+    # 注意：新丝印可能出现在冲突的任意一方（silk_id 或 other_id），
+    # 必须两侧都查；推离目标始终是新丝印本身。
     from .adjuster import heuristic_proposals, serialize_proposals
-    conflicts, _stats = check_conflicts(inv2)
+    from .geometry_gate import Conflict
+
+    def own_view(conflicts: list[Conflict]) -> list[Conflict]:
+        """把涉及新丝印的冲突统一改写成「新丝印为 silk_id」的视角。"""
+        out: list[Conflict] = []
+        for c in conflicts:
+            if c.silk_id in new_ids:
+                out.append(c)
+            elif c.other_id in new_ids:
+                out.append(Conflict(type=c.type, silk_id=c.other_id,
+                                    silk_label=c.silk_label,
+                                    other_id=c.silk_id,
+                                    overlap_area=c.overlap_area,
+                                    detail=c.detail, severity=c.severity))
+        return out
+
     new_ids = {a.created_id for a in result.created if a.created_id}
-    own = [c for c in conflicts if c.silk_id in new_ids]
+    conflicts, _stats = check_conflicts(inv2)
+    own = own_view(conflicts)
     if own:
         props = [p for p in heuristic_proposals(own, inv2)
                  if p.silk_id in new_ids]
@@ -186,7 +210,7 @@ def annotate_headers(bridge: LcedaBridge, ctx: SessionContext,
             raw = bridge.invoke_file(ctx.session_id, js_dir / "fetch_inventory.js")
             inv2 = parse_inventory(raw)
             conflicts, _stats = check_conflicts(inv2)
-            own = [c for c in conflicts if c.silk_id in new_ids]
+            own = own_view(conflicts)
 
     # 仍冲突的 → 删除（fail-safe，绝不留引入新冲突的标注）
     still_bad = {c.silk_id for c in own}

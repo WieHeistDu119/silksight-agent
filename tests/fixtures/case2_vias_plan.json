@@ -1,0 +1,66 @@
+{
+ "vias": [
+  {
+   "x": 674.51,
+   "y": -1993.82,
+   "holeD": 20,
+   "dia": 40,
+   "net": "VCC_IN",
+   "near_pad": "e0e14"
+  },
+  {
+   "x": 616.66,
+   "y": -834.77,
+   "holeD": 20,
+   "dia": 40,
+   "net": "VCC_IN",
+   "near_pad": "e26e6"
+  },
+  {
+   "x": 334.36,
+   "y": -1049.27,
+   "holeD": 20,
+   "dia": 40,
+   "net": "GND",
+   "near_pad": "e28e12"
+  },
+  {
+   "x": 616.66,
+   "y": -1121.37,
+   "holeD": 20,
+   "dia": 40,
+   "net": "VCC_IN",
+   "near_pad": "e30e3"
+  }
+ ],
+ "via_ids": [
+  "6ce5b1c2630a26f0",
+  "e370dc356a007efd",
+  "9fc9f02683a44a20",
+  "41791f7f71035cf6"
+ ],
+ "conflicts": [
+  {
+   "designator": "R1",
+   "id": "e30-e13",
+   "note": "silk_over_via",
+   "onto_via": {
+    "id": "6ce5b1c2630a26f0",
+    "x": 674.51,
+    "y": -1993.82,
+    "net": "VCC_IN"
+   }
+  },
+  {
+   "designator": "R2",
+   "id": "e32-e13",
+   "note": "silk_over_via",
+   "onto_via": {
+    "id": "e370dc356a007efd",
+    "x": 616.66,
+    "y": -834.77,
+    "net": "VCC_IN"
+   }
+  }
+ ]
+}
