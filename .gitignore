@@ -3,12 +3,10 @@
 __pycache__/
 *.pyc
 
-# 运行产物
-out/
-results/
-.watchdog/
+# 运行产物（探针证据与样例图保留入库）
+out/*
+!out/probe/
 
 # 编辑器临时文件
 *.eprj2-shm
 *.eprj2-wal
-*.blend1
