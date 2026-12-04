@@ -206,6 +206,18 @@ def _move_into_board(s: SilkItem, inv: PcbInventory,
 
 
 # --------------------------------------------------------------------- #
+# 提案序列化（workflow / header_annotator 共用）
+# --------------------------------------------------------------------- #
+def serialize_proposals(props: list[MoveProposal]) -> list[dict]:
+    """MoveProposal → apply_silk_changes.js 的 changes 参数（None=不改该项）。"""
+    return [{"id": p.silk_id, "kind": p.kind,
+             "x": None if p.x is None else round(p.x, 2),
+             "y": None if p.y is None else round(p.y, 2),
+             "rotation": None if p.rotation is None else round(p.rotation, 2)}
+            for p in props]
+
+
+# --------------------------------------------------------------------- #
 # 朝向规范化提案（polish-pass）
 # --------------------------------------------------------------------- #
 def normalization_proposals(findings: list[dict]) -> list[MoveProposal]:

@@ -1,0 +1,180 @@
+"""第二阶段特性单元测试：朝向规范化 / 功能丝印规划 / 提案序列化 / 报告段。
+
+运行：.venv/bin/python -m unittest discover -s tests -v
+"""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.adjuster import MoveProposal, normalization_proposals, serialize_proposals
+from src.geometry_gate import (PcbInventory, Obstacle, SilkItem,
+                               normalize_rotation, orientation_findings)
+from src.header_annotator import plan_annotations
+from src.report import CropRow, generate_report, extract_img_refs
+
+
+def _mk_silk(i, kind, label, rot):
+    return SilkItem(id=f"e{i}", kind=kind, text=label, x=0, y=0,
+                    rotation=rot, layer=3, designator=label)
+
+
+class TestOrientation(unittest.TestCase):
+
+    def test_normalize_rotation_table(self):
+        cases = {0: 0, 90: 90, 180: 0, 270: 90, -90: 90, 45: 0, 135: 90,
+                 1080: 0, 315: 90, 225: 0, 30: 0, 60: 90, 150: 0,
+                 46: 90, 134: 90, 136: 0}
+        for r, want in cases.items():
+            self.assertEqual(normalize_rotation(r), want, f"rotation {r}")
+
+    def test_orientation_findings(self):
+        inv = PcbInventory()
+        for i, (kind, label, rot) in enumerate([
+                ("designator", "R1", 0), ("designator", "R2", 180),
+                ("designator", "C1", 270), ("designator", "C2", 45),
+                ("designator", "D1", 1080), ("string", "GND", -90),
+                ("designator", "OK1", 90), ("designator", "OK2", 0)]):
+            inv.all_silks  # noqa: B018
+            (inv.silk_designators if kind == "designator"
+             else inv.silk_strings).append(_mk_silk(i, kind, label, rot))
+        got = {(f["label"], f["suggested_rotation"])
+               for f in orientation_findings(inv)}
+        self.assertEqual(got, {("R2", 0.0), ("C1", 90.0),
+                               ("C2", 0.0), ("GND", 90.0)})
+        props = normalization_proposals(orientation_findings(inv))
+        self.assertTrue(all(p.x is None and p.rotation is not None
+                            for p in props))
+
+
+class TestHeaderPlanning(unittest.TestCase):
+
+    @staticmethod
+    def _column_board():
+        inv = PcbInventory()
+        inv.components = [{"id": "e70", "x": 500, "y": -550, "designator": "P1"}]
+        for i, net in enumerate(["VCC_IN", "GND", "VO1", "VO2"]):
+            y = -400 - i * 100
+            inv.pads.append(Obstacle(id=f"e70e{i+1}", kind="pad", x=500, y=y,
+                                     net=net, pad_number=str(i + 1),
+                                     parent_component="e70",
+                                     bbox=(480, y - 20, 520, y + 20)))
+        return inv
+
+    def test_only_connectors_annotated(self):
+        inv = self._column_board()
+        # IC 与电阻的焊盘有真实网络名，但不是接插件 → 不标注
+        inv.components += [{"id": "e71", "x": 1500, "y": -550, "designator": "U1"},
+                           {"id": "e72", "x": 1800, "y": -550, "designator": "R9"}]
+        inv.pads.append(Obstacle(id="e71e1", kind="pad", x=1500, y=-500,
+                                 net="VCC_IN", pad_number="1",
+                                 parent_component="e71",
+                                 bbox=(1480, -520, 1520, -480)))
+        inv.pads.append(Obstacle(id="e72e1", kind="pad", x=1800, y=-500,
+                                 net="SIG", pad_number="1",
+                                 parent_component="e72",
+                                 bbox=(1780, -520, 1820, -480)))
+        plans = plan_annotations(inv)
+        self.assertEqual({p.component_desig for p in plans}, {"P1"})
+        self.assertEqual(len(plans), 4)
+
+    def test_column_layout_no_overlap(self):
+        plans = plan_annotations(self._column_board())
+        self.assertEqual(len({p.x for p in plans}), 1)          # 同一列 x 一致
+        ys = sorted(p.y for p in plans)
+        self.assertEqual(len({y // 100 for y in ys}), 4)        # 逐焊盘错开
+
+    def test_row_layout_away_from_body(self):
+        inv = PcbInventory()
+        inv.components = [{"id": "e80", "x": 700, "y": -300, "designator": "J1"}]
+        for i, net in enumerate(["VCC", "GND", "SIG"]):   # 器件在焊盘上方
+            x = 600 + i * 100
+            inv.pads.append(Obstacle(id=f"e80e{i+1}", kind="pad", x=x, y=-400,
+                                     net=net, pad_number=str(i + 1),
+                                     parent_component="e80",
+                                     bbox=(x - 20, -420, x + 20, -380)))
+        plans = plan_annotations(inv)
+        self.assertTrue(all(p.y < -420 for p in plans))   # 文本在焊盘下方（远离本体）
+        self.assertEqual(len({p.y for p in plans}), 1)
+
+    def test_internal_net_filtered(self):
+        inv = PcbInventory()
+        inv.components = [{"id": "e90", "x": 500, "y": -550, "designator": "P9"}]
+        inv.pads.append(Obstacle(id="e90e1", kind="pad", x=500, y=-400,
+                                 net="$1N13796", pad_number="1",
+                                 parent_component="e90",
+                                 bbox=(480, -420, 520, -380)))
+        inv.pads.append(Obstacle(id="e90e2", kind="pad", x=500, y=-500,
+                                 net="", pad_number="2",
+                                 parent_component="e90",
+                                 bbox=(480, -520, 520, -480)))
+        self.assertEqual(plan_annotations(inv), [])
+
+
+class TestSerialize(unittest.TestCase):
+
+    def test_none_means_untouched(self):
+        props = [MoveProposal(silk_id="a", kind="string", x=1.234, y=None,
+                              rotation=90.0)]
+        c = serialize_proposals(props)[0]
+        self.assertEqual(c["x"], 1.23)
+        self.assertIsNone(c["y"])
+        self.assertEqual(c["rotation"], 90.0)
+        props2 = [MoveProposal(silk_id="b", kind="designator", x=None, y=None,
+                               rotation=0.0)]
+        c2 = serialize_proposals(props2)[0]
+        self.assertIsNone(c2["x"])
+        self.assertIsNone(c2["y"])
+
+
+class TestReport(unittest.TestCase):
+
+    def _prep(self, d: Path):
+        (d / "crops").mkdir(parents=True, exist_ok=True)
+        from PIL import Image
+        for n in ("before_full", "after_full", "baseline_cluster01_annotated",
+                  "after_cluster01_annotated"):
+            Image.new("RGB", (40, 30), "white").save(d / f"crops/{n}.png")
+
+    def test_sections_and_links(self):
+        d = Path(tempfile.mkdtemp())
+        self._prep(d)
+        s1 = {"conflicts_total": 1, "conflicts_by_type": {"silk_over_pad": 1}}
+        s0 = {"conflicts_total": 0, "conflicts_by_type": {}}
+        rows = [CropRow(no=1, before_img="crops/baseline_cluster01_annotated.png",
+                        after_img="crops/after_cluster01_annotated.png",
+                        summary="已将 R1 移离冲突区域，本簇冲突清零")]
+        p = generate_report(d, "x.eprj2", s1, s0, [], [],
+                            "crops/before_full.png", "crops/after_full.png",
+                            crop_rows=rows, rounds=2, applied_changes=[{"round": 1}])
+        refs = extract_img_refs(p)
+        missing = [r for r in refs if not (d / r).is_file()]
+        self.assertEqual(missing, [])
+        t = p.read_text(encoding="utf-8")
+        self.assertIn("已将 R1 移离", t)           # 簇摘要
+        self.assertEqual(t.count("<details>"), 3)  # JSON 明细折叠
+        self.assertIn("硬冲突全部清零", t)          # unresolved 段清零文案
+
+    def test_sections_subset(self):
+        d = Path(tempfile.mkdtemp())
+        self._prep(d)
+        s = {"conflicts_total": 1, "conflicts_by_type": {}}
+        p = generate_report(d, "x", s, s, [], [], "crops/before_full.png",
+                            "crops/after_full.png", sections=("summary", "diff"))
+        t = p.read_text(encoding="utf-8")
+        self.assertNotIn("<details>", t)
+        self.assertNotIn("③", t)
+
+    def test_broken_link_rejected(self):
+        d = Path(tempfile.mkdtemp())
+        self._prep(d)
+        s = {"conflicts_total": 0, "conflicts_by_type": {}}
+        with self.assertRaises(FileNotFoundError):
+            generate_report(d, "x", s, s, [], [], "crops/before_full.png",
+                            "crops/missing.png")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
