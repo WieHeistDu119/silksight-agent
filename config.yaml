@@ -33,7 +33,11 @@ review_prompt: |
   - 黄框：被压住的焊盘/过孔或互叠的另一丝印
   - 蓝框：所属元器件
 
-  请逐个编号审查并给出精修建议。只输出 JSON（不要 markdown 代码块），格式：
+  请逐个编号审查并给出精修建议。提示词末尾附有【图中编号说明】映射表
+  （编号 → silk_id / 位号文本 / 所属器件 / 当前角度），
+  "silk_id" 字段必须逐字使用映射表中给出的值——注意区分目标位号与其相邻器件，
+  不要混淆（例如位号 R1 的丝印可能紧邻器件 D1，但 silk_id 属于 R1）。
+  只输出 JSON（不要 markdown 代码块），格式：
   {"items": [
     {"no": 1,
      "verdict": "conflict",        // conflict=确有冲突 | false_positive=误报 | acceptable=可接受

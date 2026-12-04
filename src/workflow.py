@@ -17,7 +17,7 @@ from .geometry_gate import (check_conflicts, conflicts_score, conflicts_to_json,
                             parse_inventory)
 from .lceda_bridge import LcedaBridge, LcedaError, SessionContext
 from .report import CropRow, SECTIONS_ALL
-from .visual_cropper import VisualCropper
+from .visual_cropper import VisualCropper, legend_for_crops, legend_text
 
 
 class WorkflowResult(dict):
@@ -105,12 +105,15 @@ def run(project: str | Path,
         if prepare_only:
             # 只出基线 + 局部红框图，把冲突与图路径交给外部视觉审查
             crops = cropper.crops_for_conflicts(conflicts0, inv0, "baseline")
+            legend = legend_for_crops(crops, inv0)
             info = {
                 "conflicts": b_conflicts_json,
                 "stats": stats0,
                 "crops": [{"annotated": str(p), "conflict_ids":
                            [f"{c.type}:{c.silk_id}->{c.other_id}" for c in cluster]}
                           for _crop, cluster, p in crops],
+                "legend": legend,     # 编号 → silk_id/位号/器件/角度 映射，防认错邻居
+                "legend_text": legend_text(legend),
             }
             (run_dir / "vlm_review_input.json").write_text(
                 json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -147,11 +150,15 @@ def run(project: str | Path,
                 proposals = adj.vlm_proposals(review, cur_inv)
                 log(f"视觉审查建议 {len(proposals)} 条")
             elif vlm and review_prompt:
+                legend = legend_for_crops(crops, cur_inv)
                 review_items = []
                 for crop, cluster, annotated in crops:
-                    review = vlm.review(review_prompt, [annotated])
+                    # 提示词拼入编号→图元映射，防 VLM 把目标位号认成相邻器件
+                    prompt = (review_prompt + "\n\n"
+                              + legend_text(legend, only_image=annotated.name))
+                    review = vlm.review(prompt, [annotated])
                     review_items.extend(review.get("items", []))
-                review = {"items": review_items}
+                review = {"items": review_items, "legend": legend}
                 (run_dir / f"vlm_review_r{r}.json").write_text(
                     json.dumps(review, ensure_ascii=False, indent=1), encoding="utf-8")
                 proposals = adj.vlm_proposals(review, cur_inv)

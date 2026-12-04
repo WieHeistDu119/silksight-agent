@@ -226,6 +226,61 @@ class VisualCropper:
         return path
 
 
+# --------------------------------------------------------------------- #
+# 编号 → 图元映射（防 VLM 认错相邻器件）
+# --------------------------------------------------------------------- #
+def legend_for_crops(crops: list[tuple[Crop, list[Conflict], Path]],
+                     inv: PcbInventory) -> list[dict]:
+    """把每张标注图的编号翻译成结构化映射表：
+    no → silk_id / 位号文本 / 所属器件位号 / 当前角度。
+    随 vlm_review_input.json 落盘，并拼进 VLM 文字提示词。
+    """
+    silk_by_id = {s.id: s for s in inv.all_silks}
+    comp_by_id = {c["id"]: c for c in inv.components}
+    out: list[dict] = []
+    for n, (_crop, cluster, annotated) in enumerate(crops, 1):
+        items = []
+        for idx, c in enumerate(cluster, 1):
+            s = silk_by_id.get(c.silk_id)
+            if s is None:
+                continue
+            parent = comp_by_id.get(s.parent or "", {})
+            items.append({
+                "no": idx,
+                "silk_id": s.id,
+                "kind": s.kind,
+                "label": s.label,
+                "parent_component": parent.get("designator") or s.parent or "?",
+                "rotation": s.rotation,
+                "conflict_type": c.type,
+                "conflict_detail": c.detail,
+            })
+        out.append({
+            "image": Path(annotated).name if annotated else "",
+            "items": items,
+        })
+    return out
+
+
+def legend_text(legend: list[dict], only_image: str | None = None) -> str:
+    """把映射表渲染为拼进提示词的文字版；only_image 指定只描述某张图。"""
+    lines = ["【图中编号说明】红框=待审丝印，黄框=被压对象，编号对应下表："]
+    for entry in legend:
+        if only_image and entry.get("image") != only_image:
+            continue
+        if only_image:
+            lines.append(f"图 {entry.get('image', '')}:")
+        for it in entry.get("items", []):
+            kind_txt = "位号" if it.get("kind") == "designator" else "文本"
+            lines.append(
+                f"- 编号{it['no']}：丝印 silk_id={it['silk_id']}"
+                f"（{kind_txt}「{it['label']}」）"
+                f"，所属器件 {it['parent_component']}，当前角度 {it['rotation']}°"
+                f"；检出问题：{it.get('conflict_detail', '')}")
+    lines.append("建议中的 silk_id 必须逐字使用上表给出的值，不要按相邻器件猜测。")
+    return "\n".join(lines)
+
+
 def load_font(size: int = 18):
     try:
         return ImageFont.truetype("/usr/share/fonts/wqy-microhei/wqy-microhei.ttc", size)
