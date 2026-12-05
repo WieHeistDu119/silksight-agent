@@ -112,6 +112,56 @@ class TestHeaderPlanning(unittest.TestCase):
                                  bbox=(480, -520, 520, -480)))
         self.assertEqual(plan_annotations(inv), [])
 
+    def test_same_net_dedup_within_component(self):
+        """同一排针两脚均 GND、两脚均 VO1 → 各只标注一次，不出现 GND GND。"""
+        inv = self._column_board()
+        inv.pads[1].net = "GND"    # e70e2（原 GND，保持）
+        inv.pads[2].net = "VO1"
+        inv.pads[3].net = "GND"    # 第 4 脚与第 2 脚同网络名
+        inv.pads.append(Obstacle(id="e70e5", kind="pad", x=500, y=-750,
+                                 net="VO1", pad_number="5",
+                                 parent_component="e70",
+                                 bbox=(480, -770, 520, -730)))
+        plans = plan_annotations(inv)
+        texts = [p.text for p in plans]
+        self.assertEqual(texts.count("GND"), 1, texts)
+        self.assertEqual(texts.count("VO1"), 1, texts)
+        self.assertEqual(len(plans), 3)   # VCC_IN + GND + VO1（VCC_IN 唯一网络）
+
+    def test_skip_near_existing_same_text(self):
+        """计划位置 250mil 内已有相同文本丝印 → 跳过；远离的不跳。"""
+        inv = self._column_board()      # P1 列：VCC_IN/GND/VO1/VO2，列在 x=500
+        # 在 GND 焊盘旁放一个已有的 "GND" 丝印（bbox 中心 (560,-500)，距计划位 <250）
+        inv.silk_strings.append(SilkItem(
+            id="old1", kind="string", text="GND", x=560, y=-500, rotation=0,
+            layer=3, bbox=(540, -520, 580, -480)))
+        plans = plan_annotations(inv)
+        self.assertNotIn("GND", [p.text for p in plans])
+        self.assertIn("VCC_IN", [p.text for p in plans])
+        # 远处（>250mil）的同文本丝印不拦截
+        inv2 = self._column_board()
+        inv2.silk_strings.append(SilkItem(
+            id="old2", kind="string", text="GND", x=3000, y=2000, rotation=0,
+            layer=3, bbox=(2980, 1980, 3020, 2020)))
+        plans2 = plan_annotations(inv2)
+        self.assertIn("GND", [p.text for p in plans2])
+
+    def test_same_net_across_components_kept(self):
+        """不同接插件的同名网络（P1.GND 与 P2.GND）都应各自标注。"""
+        inv = PcbInventory()
+        for cid, dx in (("e70", 0), ("e71", 2000)):
+            inv.components.append({"id": cid, "x": 500 + dx, "y": -550,
+                                   "designator": "P1" if cid == "e70" else "P2"})
+            for i, net in enumerate(["GND", "VO1"]):
+                y = -400 - i * 100
+                inv.pads.append(Obstacle(
+                    id=f"{cid}e{i+1}", kind="pad", x=500 + dx, y=y, net=net,
+                    pad_number=str(i + 1), parent_component=cid,
+                    bbox=(480 + dx, y - 20, 520 + dx, y + 20)))
+        plans = plan_annotations(inv)
+        self.assertEqual(len(plans), 4)
+        self.assertEqual(sum(1 for p in plans if p.text == "GND"), 2)
+
 
 class TestSerialize(unittest.TestCase):
 

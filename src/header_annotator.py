@@ -62,12 +62,18 @@ class AnnotateResult:
 def plan_annotations(inv: PcbInventory,
                      font_size: float = 40.0,
                      gap: float = 15.0,
-                     max_per_component: int = 8) -> list[Annotation]:
+                     max_per_component: int = 8,
+                     dedup_radius_mil: float = 250.0) -> list[Annotation]:
     """识别接插件焊盘并计算每个网络名文本的目标位置（不落任何修改）。
 
     接插件判定：位号前缀命中 CONNECTOR_PREFIXES（P/J/CN/DC/USB…，排针与
     接口的通用命名），且焊盘带真实网络名。IC（U?/R?/C?）的 VCC/GND 焊盘
     不在此列——只补接口语义标注，不对整板 IC 撒网。
+
+    去重规则：
+    1. 同一器件内相同网络名（如两脚均 GND/VO1）只标注一次（按 pad_number 取第一个）；
+    2. 计划位置附近（dedup_radius_mil，默认 250mil）已有相同文本内容的丝印
+      （含独立文本与位号）→ 跳过，避免 GND GND / VO1 VO1 重复标注。
     """
     comp_by_id = {c["id"]: c for c in inv.components}
     # 器件 → 焊盘分组（焊盘 id 前缀 = 器件 id）
@@ -77,7 +83,25 @@ def plan_annotations(inv: PcbInventory,
         if parent:
             pads_by_comp.setdefault(parent, []).append(p)
 
+    # 原板已有丝印文本 → bbox 中心索引（去重用，含独立文本与位号）
+    def silk_center(s):
+        return ((s.bbox[0] + s.bbox[2]) / 2, (s.bbox[1] + s.bbox[3]) / 2)
+
+    existing: list[tuple[str, tuple]] = []
+    for s in inv.all_silks:
+        t = (s.text or "").strip()
+        if t:
+            existing.append((t, silk_center(s)))
+
+    def has_nearby_same_text(text: str, pos: tuple) -> bool:
+        for t, c in existing:
+            if t.upper() == text.upper():
+                if ((c[0] - pos[0]) ** 2 + (c[1] - pos[1]) ** 2) ** 0.5 <= dedup_radius_mil:
+                    return True
+        return False
+
     plans: list[Annotation] = []
+    seen_texts: set[tuple[str, str]] = set()   # (component_id, net) 已计划
     for comp_id, pads in sorted(pads_by_comp.items()):
         comp = comp_by_id.get(comp_id)
         if not comp:
@@ -97,6 +121,10 @@ def plan_annotations(inv: PcbInventory,
         span_y = max(p.y for p in named) - min(p.y for p in named)
         is_row = span_x >= span_y
         for p in sorted(named, key=lambda p: p.pad_number or "")[:max_per_component]:
+            # 去重①：同器件相同网络名只标注一次
+            key = (comp_id, p.net)
+            if key in seen_texts:
+                continue
             h = font_size
             est_w = len(p.net) * font_size * 0.62   # 粗估，创建后实测校正
             if is_row:
@@ -113,6 +141,11 @@ def plan_annotations(inv: PcbInventory,
                 else:                # 器件在右 → 文本放左边（锚点=左下角需退开宽度）
                     ax = p.bbox[0] - gap - est_w
                 ay = p.y - h / 2
+            pos = (ax + est_w / 2, ay + h / 2)
+            # 去重②：附近已有相同文本的丝印 → 跳过
+            if has_nearby_same_text(p.net, pos):
+                continue
+            seen_texts.add(key)
             plans.append(Annotation(
                 text=p.net, pad_id=p.id, net=p.net,
                 component_id=comp_id,
