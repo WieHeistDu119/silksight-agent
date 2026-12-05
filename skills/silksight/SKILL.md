@@ -25,10 +25,31 @@ SilkSight = 确定性引擎 + 安全护栏**。
 - 用户要求「给排针/接口加网络名标注」「丝印补全」
 - 上游 Agent / CI 需要结构化的丝印冲突检查与修复结果（JSON + 退出码）
 
+## 第 0 步：环境预检（必做，防磁盘风暴）
+
+```bash
+bash "$SK/skills/silksight/ensure_editor.sh"
+# 期望输出含 "connected":true 并 exit 0
+```
+
+⚠️ **危险红线**：严禁在沙箱内直接拉起编辑器 GUI——Chromium 崩溃会触发
+~10GB coredump 磁盘风暴（磁盘看门狗只能事后截停）。要用 `ensure_editor.sh`
+经 systemd 用户服务 `lceda-headless`（LimitCORE=0，崩溃零 coredump）拉起
+headless 实例；想看窗口走 `main.py --visible`（由引擎以受控方式打开）。
+
+已知的三个环境坑（症状 → 处置）：
+
+| 症状 | 根因 | 处置 |
+|---|---|---|
+| 沙箱内 `doctor` 连不上，宿主机却正常 | 桥接 socket 落在 `os.tmpdir()`，沙箱每命令私有 `/tmp` 看不到 | 让编辑器用工作区内的 HOME/TMPDIR 启动（ensure_editor.sh 已设置 `.lceda_home`） |
+| `open` 卡住/renderer 永不注册命令空间 | Electron profile 被崩溃实例写坏 | 把 `~/.config/LCEDA-Pro` 迁走（如 `.broken.<日期>`）换新 profile，重跑预检 |
+| 反复 `open` 超时但 doctor 正常 | 残留会话堆积 | `lceda-pro session list` 清掉非本人会话后重试 |
+
 ## 前置条件
 
-1. 本机已安装嘉立创EDA专业版 CLI `lceda-pro`（先跑 `lceda-pro doctor` 确认桥接在线）。
-2. **严禁修改原始工程**：只对工程副本操作（先 `cp 原件.eprj2 副本.eprj2`）。
+1. 第 0 步预检通过（`connected:true`）。
+2. **严禁修改原始工程**：只对工程副本操作（`.eprj2` 单文件 / `.eprj3` 文件夹
+   工程均可，先 `cp -r` 复制）。
 3. Python 依赖：`pip install -r requirements.txt`（openai / pillow / pyyaml）。
 
 ## 仓库位置（本机）
@@ -43,7 +64,7 @@ SilkSight = 确定性引擎 + 安全护栏**。
 
 ```bash
 cd "$SK"
-"$SK/.venv/bin/python" main.py --project <工程副本.eprj2> \
+"$SK/.venv/bin/python" main.py --project <工程副本.eprj2/.eprj3> \
     --run-dir out/run1 --prepare-only
 ```
 
@@ -52,6 +73,11 @@ cd "$SK"
   黄框=被压对象、蓝框=所属器件、编号徽标）
 - `vlm_review_input.json`：冲突清单 + **legend 映射表**（编号 → silk_id /
   位号文本 / 所属器件 / 当前角度 / 检出问题）+ 现成的 legend_text
+
+**健康板快路径**：若输出 `冲突: N → N` 且 N=0（board 本来就干净，legend 为空
+是正常的），**不要派视觉子代理**（没东西可审，子代理只会得到空 items）——
+直接走精修增强：`--no-vlm --annotate-headers --polish-pass`，再可选派子代理
+对 `crops/before_full.png` 做一次整体可读性目检即可。
 
 ### 第 2 步：主代理派发「视觉审查子代理」
 
@@ -92,7 +118,7 @@ cd "$SK"
 ### 第 3 步：主代理执行修改并复查
 
 ```bash
-"$SK/.venv/bin/python" main.py --project <工程副本.eprj2> \
+"$SK/.venv/bin/python" main.py --project <工程副本.eprj2/.eprj3> \
     --run-dir out/run1 --review-dir out/run1 --max-rounds 2
 ```
 
