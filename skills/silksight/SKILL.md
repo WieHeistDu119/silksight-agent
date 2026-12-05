@@ -17,32 +17,38 @@ description: PCB 丝印智能精修：几何硬门禁（压焊盘/压过孔/互�
 2. **严禁修改原始工程**：只对工程副本操作（先 `cp 原件.eprj2 副本.eprj2`）。
 3. Python 依赖：`pip install -r requirements.txt`（openai / pillow / pyyaml）。
 
+## 仓库位置（本机）
+
+仓库根目录：`/home/wieheistdu/Mein/自创项目/嘉立创/silksight-agent`
+（下称 `$SK`；下述命令均 `cd "$SK"` 后执行，或用绝对路径调用 `"$SK/main.py"`）。
+虚拟环境：`$SK/.venv`（已装好依赖，直接用 `$SK/.venv/bin/python`）。
+
 ## 调用命令
 
-全部在仓库根目录（含本 SKILL.md 的上一级）执行：
+全部在 `$SK` 目录下执行：
 
 ```bash
 # 1) 完整闭环：几何门禁 → 局部红框图 → 修复 → 复查/回滚 → HTML 报告
 #    退出码：0=冲突清零 1=运行失败 2=仍有遗留冲突 3=磁盘看门狗截停
-python main.py --project <工程副本.eprj2> --run-dir out/run1 --no-vlm
+"$SK/.venv/bin/python" main.py --project <工程副本.eprj2> --run-dir out/run1 --no-vlm
 
 # 2) 纯几何修复 + 朝向规范化精修（硬冲突清零后追加 polish 轮）
-python main.py --project <副本> --run-dir out/run2 --no-vlm --polish-pass
+"$SK/.venv/bin/python" main.py --project <副本> --run-dir out/run2 --no-vlm --polish-pass
 
 # 3) 排针/接口功能丝印自动补全（$1N 内部网络名自动跳过）
-python main.py --project <副本> --run-dir out/run3 --no-vlm --annotate-headers
+"$SK/.venv/bin/python" main.py --project <副本> --run-dir out/run3 --no-vlm --annotate-headers
 
 # 4) 只出「基线 + 局部红框标注图 + 审查输入」，供多模态模型/人审查
-python main.py --project <副本> --run-dir out/run4 --prepare-only
+"$SK/.venv/bin/python" main.py --project <副本> --run-dir out/run4 --prepare-only
 
 # 5) 注入视觉审查建议（vlm_review_r1.json / vlm_review_r2.json 放 review-dir）
-python main.py --project <副本> --run-dir out/run4 --review-dir out/run4 --max-rounds 2
+"$SK/.venv/bin/python" main.py --project <副本> --run-dir out/run4 --review-dir out/run4 --max-rounds 2
 
 # 6) 真实 VLM 审查（需在环境变量提供 API key，见 config.yaml 各模型的 api_key_env）
-python main.py --project <副本> --run-dir out/run5
+"$SK/.venv/bin/python" main.py --project <副本> --run-dir out/run5
 
 # 7) 结构化输出供上游串联
-python main.py --project <副本> --run-dir out/run6 --json-out out/run6/result.json
+"$SK/.venv/bin/python" main.py --project <副本> --run-dir out/run6 --json-out out/run6/result.json
 ```
 
 常用参数：`--sections summary,diff,crops,unresolved,details`（报告段增删）、
