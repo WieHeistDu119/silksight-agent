@@ -1,15 +1,29 @@
 ---
 name: silksight
-description: PCB 丝印智能精修：几何硬门禁（压焊盘/压过孔/互叠/越板框）+ 局部视觉红框标注 + 事务回滚闭环，基于嘉立创EDA专业版 lceda-pro CLI。当需要修复 PCB 丝印冲突、规范化位号朝向、自动补全排针/接口网络名标注、或对丝印做可读性精修时使用。
+description: PCB 丝印智能精修：几何硬门禁（压焊盘/压过孔/互叠/越板框）+ 局部视觉红框标注 + 事务回滚闭环，基于嘉立创EDA专业版 lceda-pro CLI。自身不做 Harness、不强制配 API Key——通过标准握手协议（--prepare-only / vlm_review_input.json / --review-dir）适配任意支持识图与子代理的宿主。当需要修复 PCB 丝印冲突、规范化位号朝向、自动补全排针/接口网络名标注、或对丝印做可读性精修时使用。
 ---
 
 # SilkSight-Agent · PCB 丝印精修 Skill
+
+## 架构定位（去中心化 · 宿主无关）
+
+本项目**不是又一个 Agent 框架**，而是：
+
+- **确定性 EDA 执行引擎**：几何硬门禁、修改执行、事务回滚全部是规则代码，不依赖任何模型；
+- **标准视觉握手协议**：引擎产出「红框标注图 + `vlm_review_input.json`（含图例映射表）」，
+  宿主任意具备识图能力的主体（主代理本人 / 子代理 / 人）填回 `vlm_review_r<N>.json`，
+  引擎负责执行、复查与回滚；
+- **零 Key 即可用**：不配任何 API Key、不写 base_url，靠宿主自带的识图能力完成视觉闭环；
+  `vlm_client.py` / `config.yaml` 仅为「无宿主 / CI 批量横评」的可选后端。
+
+因此 DSH、Claude Code、Cursor、OpenCode 等宿主一视同仁：**宿主 = 眼睛 + 手，
+SilkSight = 确定性引擎 + 安全护栏**。
 
 ## 触发条件
 
 - 用户要求「修复/整理/精修 PCB 丝印」「位号压焊盘」「丝印互叠」「位号朝向混乱」
 - 用户要求「给排针/接口加网络名标注」「丝印补全」
-- CI/上游 Agent 需要结构化的丝印冲突检查与修复结果（JSON + 退出码）
+- 上游 Agent / CI 需要结构化的丝印冲突检查与修复结果（JSON + 退出码）
 
 ## 前置条件
 
@@ -20,48 +34,113 @@ description: PCB 丝印智能精修：几何硬门禁（压焊盘/压过孔/互�
 ## 仓库位置（本机）
 
 仓库根目录：`/home/wieheistdu/Mein/自创项目/嘉立创/silksight-agent`
-（下称 `$SK`；下述命令均 `cd "$SK"` 后执行，或用绝对路径调用 `"$SK/main.py"`）。
+（下称 `$SK`；下述命令均 `cd "$SK"` 后执行，或用绝对路径调用）。
 虚拟环境：`$SK/.venv`（已装好依赖，直接用 `$SK/.venv/bin/python`）。
 
-## 调用命令
+## 默认主流程：零 Key 子代理视觉闭环（推荐）
 
-全部在 `$SK` 目录下执行：
+### 第 1 步：主代理产出「审查输入」
 
 ```bash
-# 1) 完整闭环：几何门禁 → 局部红框图 → 修复 → 复查/回滚 → HTML 报告
-#    退出码：0=冲突清零 1=运行失败 2=仍有遗留冲突 3=磁盘看门狗截停
-"$SK/.venv/bin/python" main.py --project <工程副本.eprj2> --run-dir out/run1 --no-vlm
+cd "$SK"
+"$SK/.venv/bin/python" main.py --project <工程副本.eprj2> \
+    --run-dir out/run1 --prepare-only
+```
 
-# 2) 纯几何修复 + 朝向规范化精修（硬冲突清零后追加 polish 轮）
+产物（`out/run1/`）：
+- `crops/baseline_cluster0*_annotated.png`：局部红框标注图（红框=冲突丝印、
+  黄框=被压对象、蓝框=所属器件、编号徽标）
+- `vlm_review_input.json`：冲突清单 + **legend 映射表**（编号 → silk_id /
+  位号文本 / 所属器件 / 当前角度 / 检出问题）+ 现成的 legend_text
+
+### 第 2 步：主代理派发「视觉审查子代理」
+
+派发一个**独立子代理**（隔离图像上下文，避免污染主代理的推理），
+把下面这段提示词模板连同图片路径一起发给它：
+
+> 【视觉审查子代理提示词模板】
+>
+> 你是 PCB 丝印质量审查专家。请用 read_image 工具依次读取以下图片：
+> （逐张列出 out/run1/crops/baseline_cluster0*_annotated.png 的绝对路径）
+>
+> 【图中编号说明】每张图中：红框=待审丝印，黄框=被压焊盘/过孔或互叠的另一丝印，
+> 蓝框=所属元器件；编号徽标（红底/黄底小方块内的数字）对应下面的映射表。
+>
+> （此处粘贴 vlm_review_input.json 中的 legend_text 字段全文——
+>   形如「- 编号1：丝印 silk_id=e30-e13（位号「R1」），所属器件 D1，
+>   当前角度 0°；检出问题：…」）
+>
+> 请逐个编号审查：该丝印是否确实与黄框对象冲突？冲突是否需要修复？
+> 只输出 JSON（不要 markdown 代码块），格式：
+> {"items": [
+>   {"no": 1,
+>    "verdict": "conflict",     // conflict=确有冲突 | false_positive=误报 | acceptable=可接受
+>    "reason": "一句话理由（请引用你实际看到的红框/黄框内容）",
+>    "suggestion": {            // 仅 verdict=conflict 时给出
+>       "silk_id": "必须逐字使用映射表中给出的 silk_id，禁止按相邻器件猜测",
+>       "action": "move",       // move | rotate | move+rotate
+>       "dx_mil": 0, "dy_mil": 0,   // 相对当前位置的位移（mil，板卡单位）
+>       "rotation": null}}      // 建议角度（度），null=不变
+> ]}
+>
+> 位移原则：让丝印完整落在空白处，不压焊盘/过孔/其他丝印，不越出板框，
+> 且保持紧邻所属器件（不要为了躲开冲突而飘到板子另一头）。
+> 把最终 JSON 写入文件：<run_dir>/vlm_review_r1.json（UTF-8）。
+
+子代理产出：`out/run1/vlm_review_r1.json`。
+
+### 第 3 步：主代理执行修改并复查
+
+```bash
+"$SK/.venv/bin/python" main.py --project <工程副本.eprj2> \
+    --run-dir out/run1 --review-dir out/run1 --max-rounds 2
+```
+
+引擎自动：执行子代理建议 → 复查硬门禁（**恶化即事务回滚**）→ 第 2 轮用
+启发式兜底剩余冲突 → 产出 `report.html`（整板前后 + 局部红框→绿框对比）。
+退出码：0=冲突清零 · 1=失败 · 2=仍有遗留 · 3=磁盘看门狗截停。
+
+### 多轮注入
+
+若第 1 轮后仍有遗留冲突，主代理再派子代理审查 `crops/r2_cluster*_annotated.png`
+（图例映射在 `vlm_review_input.json` 同位置），写 `vlm_review_r2.json`，
+再跑一次第 3 步即可。
+
+## 其他常用命令
+
+```bash
+# 纯几何修复 + 朝向规范化精修（完全不看图）
 "$SK/.venv/bin/python" main.py --project <副本> --run-dir out/run2 --no-vlm --polish-pass
 
-# 3) 排针/接口功能丝印自动补全（$1N 内部网络名自动跳过）
+# 排针/接口功能丝印自动补全（$1N 内部网络名跳过，重复网络名/邻近已有同文本自动去重）
 "$SK/.venv/bin/python" main.py --project <副本> --run-dir out/run3 --no-vlm --annotate-headers
 
-# 4) 只出「基线 + 局部红框标注图 + 审查输入」，供多模态模型/人审查
-"$SK/.venv/bin/python" main.py --project <副本> --run-dir out/run4 --prepare-only
+# 可见编辑器模式（录演示视频用：GUI 实时观察丝印移动，配 --keep-open 不关窗口）
+"$SK/.venv/bin/python" main.py --project <副本> --run-dir out/demo --visible --keep-open --no-vlm
 
-# 5) 注入视觉审查建议（vlm_review_r1.json / vlm_review_r2.json 放 review-dir）
-"$SK/.venv/bin/python" main.py --project <副本> --run-dir out/run4 --review-dir out/run4 --max-rounds 2
-
-# 6) 真实 VLM 审查（需在环境变量提供 API key，见 config.yaml 各模型的 api_key_env）
-"$SK/.venv/bin/python" main.py --project <副本> --run-dir out/run5
-
-# 7) 结构化输出供上游串联
+# 结构化输出供上游串联
 "$SK/.venv/bin/python" main.py --project <副本> --run-dir out/run6 --json-out out/run6/result.json
 ```
 
 常用参数：`--sections summary,diff,crops,unresolved,details`（报告段增删）、
 `--no-report`（不出网页）、`--max-rounds N`、`--debug`。
 
+## 可选后端：无宿主 / CI 批量横评（不推荐日常使用）
+
+`vlm_client.py` + `config.yaml` 提供 OpenAI 兼容的环内 VLM 调用（不派子代理、
+引擎自己看图），仅用于：无交互宿主的 CI 环境、`scripts/benchmark_models.py`
+多厂商横评（case3）。需要为某模型 `export` 其 `api_key_env` 声明的环境变量。
+日常使用请走上面的零 Key 子代理流程——那才是本项目的主架构。
+
 ## 输出物（run-dir 内）
 
 | 文件 | 说明 |
 |---|---|
 | `result.json` | 结构化结果：before/after 统计、冲突明细、rounds、polish_applied、header_annotations |
-| `report.html` | 前后对比报告（整板 + 局部红/绿框簇对比 + 未解决清单） |
+| `report.html` | 前后对比报告（整板 + 局部红框→绿框簇对比 + 未解决清单） |
 | `crops/` | 局部标注图：baseline_*（红框=冲突）、after_*（绿框=已解决） |
 | `vlm_review_input.json` | 审查输入：冲突 + 编号→silk_id/器件/角度映射表（legend） |
+| `vlm_review_r<N>.json` | 子代理/人/VLM 填回的审查建议 |
 | `changes.json` / `workflow.log` / `checkpoints/` | 修改记录 / 日志 / 事务快照 |
 
 ## 验收方式
