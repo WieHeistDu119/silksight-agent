@@ -49,6 +49,9 @@ def main() -> int:
                          "（$1N 内部网络名跳过；新丝印经门禁自检，冲突即推离或放弃）")
     ap.add_argument("--json-out", default=None,
                     help="结构化结果 JSON 输出路径（供上游 Agent/CI 解析）")
+    ap.add_argument("--visible", action="store_true",
+                    help="显示编辑器窗口（默认 headless）；配 --keep-open 可在"
+                         "嘉立创EDA GUI 中实时录屏观察丝印移动过程")
     args = ap.parse_args()
 
     sections = tuple(s.strip() for s in args.sections.split(",") if s.strip())
@@ -68,7 +71,8 @@ def main() -> int:
                      prepare_only=args.prepare_only, review_dir=args.review_dir,
                      no_report=args.no_report, sections=sections,
                      polish_pass=args.polish_pass,
-                     annotate_headers=args.annotate_headers)
+                     annotate_headers=args.annotate_headers,
+                     headless=not args.visible)
     except DiskGuardTrip as e:
         print(f"\n⛔ 磁盘看门狗截停：{e}")
         return 3

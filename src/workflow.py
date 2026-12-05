@@ -39,7 +39,8 @@ def run(project: str | Path,
         no_report: bool = False,
         sections: tuple = ("summary", "diff", "crops", "unresolved", "details"),
         polish_pass: bool = False,
-        annotate_headers: bool = False) -> WorkflowResult:
+        annotate_headers: bool = False,
+        headless: bool = True) -> WorkflowResult:
     """跑一轮完整闭环。vlm_config/vlm_model 为 None 时读项目根 config.yaml。"""
     from .checkpoint import Checkpoint  # 局部导入避免循环
     run_dir = Path(run_dir)
@@ -54,8 +55,9 @@ def run(project: str | Path,
         log_lines.append(line)
 
     # ---------------- 打开 ----------------
-    log(f"打开工程（副本）: {project}")
-    ctx: SessionContext = bridge.open_pcb(project, headless=True,
+    log(f"打开工程（副本）: {project}"
+        + ("（可见窗口模式——适合录屏演示）" if not headless else ""))
+    ctx: SessionContext = bridge.open_pcb(project, headless=headless,
                                           js_dir=Path(__file__).parent / "js")
     log(f"会话就绪: {ctx.describe()}")
     ckpt = Checkpoint(bridge, ctx, run_dir)
