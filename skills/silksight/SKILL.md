@@ -148,7 +148,7 @@ cd "$SK"
 "$SK/.venv/bin/python" main.py --project <副本> --run-dir out/run6 --json-out out/run6/result.json
 ```
 
-常用参数：`--sections summary,diff,crops,unresolved,details`（报告段增删）、
+常用参数：`--sections summary,diff,crops,annotations,unresolved,details`（报告段增删）、
 `--no-report`（不出网页）、`--max-rounds N`、`--debug`。
 
 ## 可选后端：无宿主 / CI 批量横评（不推荐日常使用）

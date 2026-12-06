@@ -34,10 +34,10 @@
   }
  ],
  "via_ids": [
-  "6ce5b1c2630a26f0",
-  "e370dc356a007efd",
-  "9fc9f02683a44a20",
-  "41791f7f71035cf6"
+  "985f86edf1ad483a",
+  "164588c58672746e",
+  "16190868885f9c01",
+  "7c2dfd2d8d687454"
  ],
  "conflicts": [
   {
@@ -45,7 +45,7 @@
    "id": "e30-e13",
    "note": "silk_over_via",
    "onto_via": {
-    "id": "6ce5b1c2630a26f0",
+    "id": "985f86edf1ad483a",
     "x": 674.51,
     "y": -1993.82,
     "net": "VCC_IN"
@@ -56,7 +56,7 @@
    "id": "e32-e13",
    "note": "silk_over_via",
    "onto_via": {
-    "id": "e370dc356a007efd",
+    "id": "164588c58672746e",
     "x": 616.66,
     "y": -834.77,
     "net": "VCC_IN"

@@ -195,7 +195,10 @@ class TestReport(unittest.TestCase):
         s0 = {"conflicts_total": 0, "conflicts_by_type": {}}
         rows = [CropRow(no=1, before_img="crops/baseline_cluster01_annotated.png",
                         after_img="crops/after_cluster01_annotated.png",
-                        summary="已将 R1 移离冲突区域，本簇冲突清零")]
+                        summary="已将 R1 移离冲突区域，本簇冲突清零",
+                        details=["位号『R1』压住焊盘 e30e3"],
+                        diagnosis=["红框与黄框重叠，丝印遮挡焊盘"],
+                        actions=["R1: 位移 Δx=-70 Δy=+50 mil"])]
         p = generate_report(d, "x.eprj2", s1, s0, [], [],
                             "crops/before_full.png", "crops/after_full.png",
                             crop_rows=rows, rounds=2, applied_changes=[{"round": 1}])
@@ -206,6 +209,10 @@ class TestReport(unittest.TestCase):
         self.assertIn("已将 R1 移离", t)           # 簇摘要
         self.assertEqual(t.count("<details>"), 3)  # JSON 明细折叠
         self.assertIn("硬冲突全部清零", t)          # unresolved 段清零文案
+        # 三联卡：冲突明细 / 视觉诊断 / 执行动作
+        self.assertIn("位号『R1』压住焊盘 e30e3", t)
+        self.assertIn("红框与黄框重叠", t)
+        self.assertIn("Δx=-70", t)
 
     def test_sections_subset(self):
         d = Path(tempfile.mkdtemp())
@@ -216,6 +223,7 @@ class TestReport(unittest.TestCase):
         t = p.read_text(encoding="utf-8")
         self.assertNotIn("<details>", t)
         self.assertNotIn("③", t)
+        self.assertNotIn("④", t)
 
     def test_broken_link_rejected(self):
         d = Path(tempfile.mkdtemp())
@@ -224,6 +232,60 @@ class TestReport(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             generate_report(d, "x", s, s, [], [], "crops/before_full.png",
                             "crops/missing.png")
+
+    def test_kpi_and_trajectory(self):
+        """KPI 四卡 + 轨迹条 + 语义色，且离线无 CDN。"""
+        d = Path(tempfile.mkdtemp())
+        self._prep(d)
+        s1 = {"conflicts_total": 4, "conflicts_by_type": {"silk_over_pad": 4}}
+        s0 = {"conflicts_total": 0, "conflicts_by_type": {}}
+        traj = [
+            {"round": "R0", "label": "基线", "conflicts": 4, "score": 295.7,
+             "source": "几何门禁", "applied": 0, "rollback": False},
+            {"round": "R1", "label": "第 1 轮", "conflicts": 0, "score": 0,
+             "source": "视觉子代理", "applied": 4, "rollback": False},
+        ]
+        p = generate_report(
+            d, "x", s1, s0, [], [], "crops/before_full.png",
+            "crops/after_full.png", rounds=1,
+            trajectory=traj,
+            polish_items=[{"label": "R3", "from": 135, "to": 90}],
+            header_items=[{"desig": "P1", "texts": ["VBUS_5V", "GND"]}])
+        t = p.read_text(encoding="utf-8")
+        for k in ("硬冲突变化", "朝向规范化", "接口丝印补全", "闭环与保护"):
+            self.assertIn(k, t)
+        self.assertIn("视觉子代理", t)        # 轨迹条建议来源
+        self.assertIn("295.7", t)             # 轨迹 score
+        self.assertIn("135° → 90°", t)        # 朝向规范化徽章
+        self.assertIn("VBUS_5V · GND", t)     # 接口徽章分组
+        # 语义色与离线约束
+        for c in ("#16a34a", "#dc2626", "#2563eb", "#d97706"):
+            self.assertIn(c, t)
+        self.assertNotIn("http://", t)
+        self.assertNotIn("https://", t)
+
+    def test_annotations_absent_when_empty(self):
+        """无接口/朝向产出时增值区不占位。"""
+        d = Path(tempfile.mkdtemp())
+        self._prep(d)
+        s = {"conflicts_total": 0, "conflicts_by_type": {}}
+        p = generate_report(d, "x", s, s, [], [], "crops/before_full.png",
+                            "crops/after_full.png",
+                            sections=("summary", "annotations"))
+        self.assertNotIn("增值产出", p.read_text(encoding="utf-8"))
+
+    def test_diff_slider_markup(self):
+        """整板对比段含拖动帘 / 并排切换 / 灯箱钩子。"""
+        d = Path(tempfile.mkdtemp())
+        self._prep(d)
+        s = {"conflicts_total": 1, "conflicts_by_type": {}}
+        p = generate_report(d, "x", s, s, [], [], "crops/before_full.png",
+                            "crops/after_full.png", sections=("diff",))
+        t = p.read_text(encoding="utf-8")
+        self.assertIn("data-slider", t)
+        self.assertIn("data-cmp-toggle", t)
+        self.assertIn("data-zoom", t)
+        self.assertIn('id="lightbox"', t)
 
 
 if __name__ == "__main__":

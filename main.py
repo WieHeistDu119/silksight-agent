@@ -37,8 +37,9 @@ def main() -> int:
                     help="只做基线读取+局部红框图，产出 vlm_review_input.json 供视觉审查")
     ap.add_argument("--review-dir", default=None,
                     help="视觉审查目录：每轮读取其中的 vlm_review_r<N>.json 作为审查建议")
-    ap.add_argument("--sections", default="summary,diff,crops,unresolved,details",
-                    help="报告包含的段（逗号分隔，可自由增删）：summary,diff,crops,unresolved,details")
+    ap.add_argument("--sections", default="summary,diff,crops,annotations,unresolved,details",
+                    help="报告包含的段（逗号分隔，可自由增删）："
+                         "summary,diff,crops,annotations,unresolved,details")
     ap.add_argument("--no-report", action="store_true",
                     help="只改板子不出网页报告（仍写 result.json / changes.json / workflow.log）")
     ap.add_argument("--polish-pass", action="store_true",
@@ -55,10 +56,11 @@ def main() -> int:
     args = ap.parse_args()
 
     sections = tuple(s.strip() for s in args.sections.split(",") if s.strip())
-    unknown = set(sections) - {"summary", "diff", "crops", "unresolved", "details"}
+    unknown = set(sections) - {"summary", "diff", "crops", "annotations",
+                             "unresolved", "details"}
     if unknown:
         print(f"✘ 未知报告段: {', '.join(sorted(unknown))}"
-              f"（可选: summary,diff,crops,unresolved,details）")
+              f"（可选: summary,diff,crops,annotations,unresolved,details）")
         return 1
 
     run_dir = args.run_dir or f"out/run_{__import__('time').strftime('%Y%m%d_%H%M%S')}"

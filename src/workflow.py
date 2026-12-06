@@ -37,7 +37,8 @@ def run(project: str | Path,
         prepare_only: bool = False,
         review_dir: str | Path | None = None,
         no_report: bool = False,
-        sections: tuple = ("summary", "diff", "crops", "unresolved", "details"),
+        sections: tuple = ("summary", "diff", "crops", "annotations",
+                           "unresolved", "details"),
         polish_pass: bool = False,
         annotate_headers: bool = False,
         headless: bool = True) -> WorkflowResult:
@@ -87,6 +88,10 @@ def run(project: str | Path,
 
     rollback_notes: list[str] = []
     all_changes: list[dict] = []
+    reviews: list[dict] = []          # 各轮审查 JSON（供报告提取诊断理由）
+    trajectory: list[dict] = []       # 每轮迭代轨迹（报告用）
+    polish_items: list[dict] = []     # 朝向规范化明细 [{label, from, to}]
+    header_items: list[dict] = []     # 接口丝印分组 [{desig, texts}]
 
     try:
         # ---------------- 第 0 轮：基线 ----------------
@@ -99,6 +104,9 @@ def run(project: str | Path,
 
         cur_stats, cur_conflicts, cur_inv, cur_score = stats0, conflicts0, inv0, score0
         applied_total = 0
+        trajectory.append({"round": "R0", "label": "基线",
+                           "conflicts": stats0["conflicts_total"], "score": score0,
+                           "source": "几何门禁", "applied": 0, "rollback": False})
 
         # 报告 crops 段需要基线局部图（与 after 同取景对比）；no_report 时跳过省截图
         want_crops = (not no_report) and "crops" in sections
@@ -148,8 +156,10 @@ def run(project: str | Path,
                     log(f"使用注入的视觉审查: {fp.name}")
             if injected is not None:
                 review = injected
+                round_source = "视觉子代理"
                 (run_dir / f"vlm_review_r{r}.json").write_text(
                     json.dumps(review, ensure_ascii=False, indent=1), encoding="utf-8")
+                reviews.append(review)
                 proposals = adj.vlm_proposals(review, cur_inv)
                 log(f"视觉审查建议 {len(proposals)} 条")
             elif vlm and review_prompt:
@@ -162,12 +172,15 @@ def run(project: str | Path,
                     review = vlm.review(prompt, [annotated])
                     review_items.extend(review.get("items", []))
                 review = {"items": review_items, "legend": legend}
+                round_source = "VLM"
                 (run_dir / f"vlm_review_r{r}.json").write_text(
                     json.dumps(review, ensure_ascii=False, indent=1), encoding="utf-8")
+                reviews.append(review)
                 proposals = adj.vlm_proposals(review, cur_inv)
                 log(f"VLM 建议 {len(proposals)} 条")
             if not proposals:
                 proposals = adj.heuristic_proposals(cur_conflicts, cur_inv)
+                round_source = "启发式"
                 log(f"启发式建议 {len(proposals)} 条")
             if not proposals:
                 log("无建议可执行，提前结束")
@@ -190,6 +203,7 @@ def run(project: str | Path,
             rb, why = Checkpoint.should_rollback(cur_stats, statsN, cur_conflicts, conflictsN)
             if rb:
                 log(f"第 {r} 轮恶化（{why}），回滚")
+                all_changes[-1]["rolled_back"] = True
                 res = ckpt.rollback()
                 rollback_notes.append(f"第 {r} 轮回滚：{why}（恢复 {res['restored']} 条）")
                 rawR, invR, conflictsR, statsR = fetch_and_gate()
@@ -199,6 +213,15 @@ def run(project: str | Path,
                 log(f"第 {r} 轮改善（{why}），继续")
                 cur_inv, cur_conflicts, cur_stats = invN, conflictsN, statsN
                 cur_score = new_score
+            trajectory.append({
+                "round": f"R{r}",
+                "label": "回滚拦截" if rb else f"第 {r} 轮",
+                "conflicts": cur_stats["conflicts_total"],
+                "score": cur_score,
+                "source": round_source,
+                "applied": 0 if rb else len(out.get("applied", [])),
+                "rollback": rb,
+            })
             if cur_stats["conflicts_total"] == 0:
                 log("冲突清零，提前结束")
                 break
@@ -255,6 +278,23 @@ def run(project: str | Path,
                     log(f"polish 完成（{why}），采纳")
                     cur_inv, cur_conflicts, cur_stats = invP, conflictsP, statsP
                     cur_score = conflicts_score(cur_conflicts)
+                    # 记录实际生效的朝向规范化（仅 rotation 类提案）
+                    norm_ids = {p.silk_id for p in props if p.rotation is not None
+                                and p.x is None and p.y is None}
+                    for f in findings:
+                        if f["silk_id"] in norm_ids:
+                            polish_items.append({
+                                "label": f.get("label") or f["silk_id"],
+                                "from": round(float(f["rotation"]), 1),
+                                "to": round(float(f["suggested_rotation"]), 1),
+                            })
+            trajectory.append({
+                "round": "R+", "label": "polish 精修",
+                "conflicts": cur_stats["conflicts_total"], "score": cur_score,
+                "source": "朝向规范化" if polish_items else "无建议",
+                "applied": len(polish_items),
+                "rollback": any("polish" in n for n in rollback_notes),
+            })
         elif polish_pass:
             log("polish-pass 跳过：硬冲突未清零，先解决冲突")
 
@@ -268,6 +308,23 @@ def run(project: str | Path,
             header_summary = ann.summary
             log(f"annotate-headers: {header_summary}（校正 "
                 f"{len(ann.repositioned)} 条，errors={len(ann.errors)}）")
+            # 按器件分组统计实际保留下来的功能丝印（created_id 非空=未被 fail-safe 删除）
+            grouped: dict[str, list[str]] = {}
+            for a in ann.created:
+                if a.created_id:
+                    grouped.setdefault(a.component_desig or "?", []).append(a.text)
+            header_items = [{"desig": k, "texts": sorted(set(v))}
+                            for k, v in sorted(grouped.items())]
+            dropped = [a.text for a in ann.deleted]
+            if header_items or dropped:
+                trajectory.append({
+                    "round": "R+", "label": "接口补全",
+                    "conflicts": cur_stats["conflicts_total"], "score": cur_score,
+                    "source": f"新建 {sum(len(g['texts']) for g in header_items)} 条"
+                              + (f"·放弃 {len(dropped)}" if dropped else ""),
+                    "applied": sum(len(g["texts"]) for g in header_items),
+                    "rollback": False,
+                })
             if ann.created or ann.deleted:
                 _r, cur_inv, cur_conflicts, cur_stats = fetch_and_gate()
                 cur_score = conflicts_score(cur_conflicts)
@@ -281,9 +338,43 @@ def run(project: str | Path,
         # 局部显微镜 after 侧：与 baseline 相同取景再截一次，绿框=已解决
         crop_rows = []
         if want_crops:
-            moved_ids = {ch["id"] for batch in all_changes for ch in batch["changes"]}
+            applied_batches = [b for b in all_changes if not b.get("rolled_back")]
+            moved_ids = {ch["id"] for batch in applied_batches
+                         for ch in batch["changes"]}
             label_by_id = {s.id: s.label for s in inv0.all_silks}
+            orig_by_id = {s.id: s for s in inv0.all_silks}
             still_ids = {c.silk_id for c in cur_conflicts}
+            # 视觉诊断理由：按 silk_id 索引（多轮取首次）
+            diag_by_id: dict[str, str] = {}
+            for rv in reviews:
+                for it in rv.get("items", []):
+                    sid = (it.get("suggestion") or {}).get("silk_id")
+                    if sid and it.get("reason"):
+                        diag_by_id.setdefault(sid, it["reason"])
+            # 实际执行动作：按 silk_id 索引
+            act_by_id: dict[str, list[str]] = {}
+            for batch in applied_batches:
+                for ch in batch["changes"]:
+                    o = orig_by_id.get(ch["id"])
+                    if o is None:
+                        continue
+                    parts = []
+                    if ch.get("x") is not None and ch.get("y") is not None:
+                        dx = ch["x"] - o.x
+                        dy = ch["y"] - o.y
+                        axes = []
+                        if abs(dx) > 0.5:
+                            axes.append(f"Δx={dx:+.0f}")
+                        if abs(dy) > 0.5:
+                            axes.append(f"Δy={dy:+.0f}")
+                        if axes:
+                            parts.append("位移 " + " ".join(axes) + " mil")
+                    if ch.get("rotation") is not None:
+                        parts.append(f"角度 {o.rotation:g}° → {ch['rotation']:g}°")
+                    if parts:
+                        act_by_id.setdefault(ch["id"], []).append(
+                            f"{label_by_id.get(ch['id'], ch['id'])}: "
+                            + "；".join(parts))
             for n, (crop, cluster, _img) in enumerate(baseline_crops, 1):
                 width = crop.viewport[2] - crop.viewport[0]
                 ac = cropper.crop_region(crop.center, width, f"after_cluster{n:02d}")
@@ -298,10 +389,14 @@ def run(project: str | Path,
                     summary = f"已将 {'、'.join(moved)} 移离冲突区域，本簇冲突清零"
                 else:
                     summary = "本簇未做移动（判定为可接受/误报）"
+                details = [c.detail for c in cluster if c.detail]
+                diagnosis = [diag_by_id[i] for i in cl_ids if i in diag_by_id]
+                actions = [a for i in cl_ids for a in act_by_id.get(i, [])]
                 crop_rows.append(CropRow(
                     no=n, before_img=f"crops/baseline_cluster{n:02d}_annotated.png",
                     after_img=f"crops/after_cluster{n:02d}_annotated.png",
-                    summary=summary, still_conflict=still))
+                    summary=summary, still_conflict=still,
+                    details=details, diagnosis=diagnosis, actions=actions))
 
         result = WorkflowResult(
             project=str(project),
@@ -316,6 +411,9 @@ def run(project: str | Path,
             polish_applied=sum(len(b["changes"]) for b in all_changes
                                if b.get("round") == "polish"),
             header_annotations=header_summary,
+            polish_items=polish_items,
+            header_items=header_items,
+            trajectory=trajectory,
         )
     finally:
         if not keep_open:
@@ -337,7 +435,10 @@ def run(project: str | Path,
         "crops/before_full.png", "crops/after_full.png",
         crop_rows=crop_rows, rounds=len(all_changes),
         rollback_notes=rollback_notes, applied_changes=all_changes,
-        sections=sections)
+        sections=sections,
+        trajectory=trajectory,
+        polish_items=polish_items,
+        header_items=header_items)
     result["report"] = str(report)
     log(f"报告已生成: {report}")
     return result
