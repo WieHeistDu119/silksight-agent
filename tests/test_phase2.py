@@ -99,6 +99,30 @@ class TestHeaderPlanning(unittest.TestCase):
         self.assertTrue(all(p.y < -420 for p in plans))   # 文本在焊盘下方（远离本体）
         self.assertEqual(len({p.y for p in plans}), 1)
 
+    def test_header_H_prefix_and_dedup_before_limit(self):
+        """真实板排针常用 H 位号；2×20P 重复焊盘不应占满 8 条限额。"""
+        inv = PcbInventory()
+        inv.board_bbox = (0, -2000, 2000, 0)
+        inv.components = [{"id": "eH", "x": 100, "y": -1000, "designator": "H1"}]
+        # 9 个不同的网络；前 8 个附近已有同文本丝印，第 9 个才是缺的
+        for i in range(9):
+            y = -300 - i * 100
+            net = f"NEWNET{i}" if i == 8 else f"NET{i}"
+            # 每个引脚两块焊盘（通孔排针的上下层重复），验证按网络去重
+            for k in range(2):
+                inv.pads.append(Obstacle(
+                    id=f"eHe{i+1}_{k}", kind="pad", x=200 + k * 30, y=y,
+                    net=net, pad_number=str(i + 1), parent_component="eH",
+                    bbox=(180 + k * 30, y - 20, 220 + k * 30, y + 20)))
+            if i < 8:
+                inv.silk_strings.append(SilkItem(
+                    id=f"old{i}", kind="string", text=net, x=260, y=y,
+                    rotation=0, layer=3, bbox=(250, y - 15, 300, y + 15)))
+        plans = plan_annotations(inv)
+        self.assertIn("NEWNET8", [p.text for p in plans])
+        self.assertEqual(len({p.text for p in plans}), len(plans))
+        self.assertTrue(all(p.component_desig == "H1" for p in plans))
+
     def test_internal_net_filtered(self):
         inv = PcbInventory()
         inv.components = [{"id": "e90", "x": 500, "y": -550, "designator": "P9"}]
@@ -273,6 +297,33 @@ class TestReport(unittest.TestCase):
                             "crops/after_full.png",
                             sections=("summary", "annotations"))
         self.assertNotIn("增值产出", p.read_text(encoding="utf-8"))
+
+    def test_crop_side_lists_deduped(self):
+        """同一丝印压多个障碍时，诊断语与执行动作不得重复打印。"""
+        d = Path(tempfile.mkdtemp())
+        self._prep(d)
+        s1 = {"conflicts_total": 2,
+              "conflicts_by_type": {"silk_over_via": 2}}
+        s0 = {"conflicts_total": 0, "conflicts_by_type": {}}
+        rows = [CropRow(
+            no=1,
+            before_img="crops/baseline_cluster01_annotated.png",
+            after_img="crops/after_cluster01_annotated.png",
+            summary="已将 RUN 移离冲突区域，本簇冲突清零",
+            details=["丝印『RUN』压住过孔 via1",
+                     "丝印『RUN』压住过孔 via2"],
+            # 同一丝印压两个过孔 → 上游会收集到重复条目
+            diagnosis=["丝印压在过孔上，需移开", "丝印压在过孔上，需移开"],
+            actions=["RUN: 位移 Δy=+96 mil", "RUN: 位移 Δy=+96 mil"],
+        )]
+        p = generate_report(d, "x", s1, s0, [], [],
+                            "crops/before_full.png", "crops/after_full.png",
+                            crop_rows=rows, rounds=1)
+        t = p.read_text(encoding="utf-8")
+        self.assertEqual(t.count("丝印压在过孔上，需移开"), 1)
+        self.assertEqual(t.count("RUN: 位移 Δy=+96 mil"), 1)
+        # 不同内容仍逐条保留
+        self.assertEqual(t.count("压住过孔 via"), 2)
 
     def test_diff_slider_markup(self):
         """整板对比段含拖动帘 / 并排切换 / 灯箱钩子。"""

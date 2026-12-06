@@ -48,20 +48,19 @@ cp "$SRC_DIR/ensure_editor.sh" "$DEST/ensure_editor.sh"
 cp "$SRC_DIR/README.md"       "$DEST/README.md"
 chmod +x "$DEST/ensure_editor.sh"
 
-# 把 SKILL.md 里写死的默认仓库路径替换为实际路径
-OLD_DEFAULT="/home/wieheistdu/Mein/自创项目/嘉立创/silksight-agent"
-if [[ "$REPO" != "$OLD_DEFAULT" ]]; then
-  python3 - "$DEST/SKILL.md" "$OLD_DEFAULT" "$REPO" <<'PY'
+# 把 SKILL.md / README.md 中的 <SILKSIGHT_REPO> 占位符替换为实际仓库路径
+python3 - "$DEST/SKILL.md" "$DEST/README.md" "$REPO" <<'PYEOF'
 import sys
-path, old, new = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(path, encoding="utf-8") as f:
-    s = f.read()
-s = s.replace(old, new)
-with open(path, "w", encoding="utf-8") as f:
-    f.write(s)
-print(f"已改写仓库路径 → {new}")
-PY
-fi
+token = "<SILKSIGHT_REPO>"
+repo = sys.argv[-1]
+for path in sys.argv[1:-1]:
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if token in text:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text.replace(token, repo))
+        print("已替换 %s -> %s (%s)" % (token, repo, path.split("/")[-1]))
+PYEOF
 
 # 提示虚拟环境
 if [[ ! -x "$REPO/.venv/bin/python" ]]; then

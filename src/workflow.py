@@ -229,7 +229,8 @@ def run(project: str | Path,
         # ---------------- polish-pass：朝向规范化 + 可读性精修（可选） ----------------
         if polish_pass and cur_stats["conflicts_total"] == 0:
             findings = orientation_findings(cur_inv)
-            props: list[adj.MoveProposal] = adj.normalization_proposals(findings)
+            props: list[adj.MoveProposal] = adj.normalization_proposals(
+                findings, inv=cur_inv)
             log(f"polish: 朝向规范化建议 {len(props)} 条")
             polish_prompt = ""
             if vlm:
@@ -279,8 +280,8 @@ def run(project: str | Path,
                     cur_inv, cur_conflicts, cur_stats = invP, conflictsP, statsP
                     cur_score = conflicts_score(cur_conflicts)
                     # 记录实际生效的朝向规范化（仅 rotation 类提案）
-                    norm_ids = {p.silk_id for p in props if p.rotation is not None
-                                and p.x is None and p.y is None}
+                    norm_ids = {p.silk_id for p in props
+                                if p.rotation is not None}
                     for f in findings:
                         if f["silk_id"] in norm_ids:
                             polish_items.append({

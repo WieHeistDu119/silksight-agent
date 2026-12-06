@@ -10,3 +10,6 @@ out/*
 # 编辑器临时文件
 *.eprj2-shm
 *.eprj2-wal
+
+# 磁盘看门狗运行时产物
+.watchdog/

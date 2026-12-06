@@ -10,7 +10,7 @@
 | 事项 | 结论 |
 | --- | --- |
 | stderr 噪音 | `lceda-pro` 在 Wayland 下会向 stderr 输出 `drmGetDevices2() has not found any devices` 等警告，**属正常现象**。所有脚本必须分离 stdout/stderr，只解析 stdout 的 JSON，并检查顶层 `ok` 字段 |
-| 沙箱 | AI 代理的命令沙箱若对 `/home/wieheistdu/文档/LCEDA-Pro/` 只读，lceda-pro 会因 EROFS 无法写日志而直接退出（exit 1、stdout 为空）。需在可写该目录的环境下运行 |
+| 沙箱 | AI 代理的命令沙箱若对 `~/文档/LCEDA-Pro/` 只读，lceda-pro 会因 EROFS 无法写日志而直接退出（exit 1、stdout 为空）。需在可写该目录的环境下运行 |
 | 磁盘看门狗 | 项目部署了 `tools/disk_watchdog.sh`：数据盘可用空间 <15GB 时自动写入 `.watchdog/STOP` 并杀掉 lceda-pro 进程，长任务每步前检查该标记 |
 | 官方文档 | 本报告全部以**已安装客户端**的 `lceda-pro doc api` 实测输出为准（官方 md 文档可能滞后） |
 

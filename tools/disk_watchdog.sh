@@ -9,7 +9,7 @@ FLAG_DIR="$WS/.watchdog"
 LOG="$FLAG_DIR/watchdog.log"
 FLAG="$FLAG_DIR/STOP"
 THRESHOLD_GB=15
-MONITOR_DIR="/home/wieheistdu/文档/LCEDA-Pro"
+MONITOR_DIR="${MONITOR_DIR:-$HOME/文档/LCEDA-Pro}"   # 可用环境变量覆盖
 
 mkdir -p "$FLAG_DIR"
 echo "$(date '+%F %T') watchdog started (threshold=${THRESHOLD_GB}G, monitor=$MONITOR_DIR) pid=$$" >> "$LOG"

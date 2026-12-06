@@ -26,7 +26,10 @@ PCB 丝印智能精修 Skill：几何硬门禁（压焊盘 / 压过孔 / 互叠 
 
        git clone <你的仓库地址> silksight-agent
 
-2. **嘉立创EDA 专业版**（含 `lceda-pro` CLI，本机实测 4.1.123.e61f456f）
+2. **嘉立创EDA 专业版**（含 `lceda-pro` CLI，实测 4.1.123.e61f456f）
+   - Linux：可直接用 `ensure_editor.sh` 做无头预检；
+   - Windows / macOS：打开 EDA 客户端后运行 `lceda-pro doctor`，
+     确认输出 `"connected":true` 即可，无需该脚本。
 3. **Python 依赖**：在仓库内建好 `.venv` 并
 
        pip install -r requirements.txt

@@ -53,6 +53,7 @@ class Obstacle:
     net: str = ""
     pad_number: str = ""
     parent_component: Optional[str] = None
+    layer: int = 0       # 1=顶层铜, 2=底层铜, 12=多层(通孔)，0=未知
     bbox: tuple = (0.0, 0.0, 0.0, 0.0)
 
 
@@ -113,11 +114,12 @@ def parse_inventory(raw: dict[str, Any]) -> PcbInventory:
         inv.pads.append(Obstacle(
             id=p["id"], kind="pad", x=p["x"], y=p["y"],
             net=p.get("net", ""), pad_number=p.get("padNumber", ""),
-            parent_component=parent, bbox=_bbox(p.get("bbox")),
+            parent_component=parent, layer=int(p.get("layer") or 0),
+            bbox=_bbox(p.get("bbox")),
         ))
     for v in raw.get("vias", []):
         inv.vias.append(Obstacle(
-            id=v["id"], kind="via", x=v["x"], y=v["y"],
+            id=v["id"], kind="via", x=v["x"], y=v["y"], layer=12,
             net=v.get("net", ""), bbox=_bbox(v.get("bbox")),
         ))
     inv.components = raw.get("components", [])
@@ -183,6 +185,22 @@ def shrink(r: tuple, m: float) -> tuple:
 # --------------------------------------------------------------------- #
 # 门禁检测
 # --------------------------------------------------------------------- #
+def _layers_compatible(silk_layer: int, obstacle_layer: int) -> bool:
+    """丝印与障碍的层别判定：只有同一面（或通孔/未知层）才可能物理冲突。
+
+    嘉立创 EDA 层号：1=顶层铜，2=底层铜，3=顶层丝印，4=底层丝印，
+    12=多层（通孔焊盘/过孔）。底层丝印压顶层 SMD 焊盘只是 2D 视图里的
+    跨面投影，实物不在同一面，不算硬冲突；顶层丝印压底层焊盘同理。
+    """
+    if obstacle_layer in (0, 12):
+        return True
+    if silk_layer == 3:
+        return obstacle_layer == 1
+    if silk_layer == 4:
+        return obstacle_layer == 2
+    return True
+
+
 def check_conflicts(inv: PcbInventory,
                     min_overlap_area: float = 25.0,
                     board_tol: float = 1.0,
@@ -200,6 +218,8 @@ def check_conflicts(inv: PcbInventory,
     # 1. 丝印压焊盘
     for s in silks:
         for p in inv.pads:
+            if not _layers_compatible(s.layer, p.layer):
+                continue
             area = rect_overlap(shrink(s.bbox, 1), p.bbox)
             if area > min_overlap_area:
                 conflicts.append(Conflict(
@@ -226,6 +246,8 @@ def check_conflicts(inv: PcbInventory,
     for i in range(len(silks)):
         for j in range(i + 1, len(silks)):
             a, b = silks[i], silks[j]
+            if a.layer and b.layer and a.layer != b.layer:
+                continue
             area = rect_overlap(shrink(a.bbox, 2), shrink(b.bbox, 2))
             if area > min_overlap_area:
                 conflicts.append(Conflict(

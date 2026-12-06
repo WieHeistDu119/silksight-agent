@@ -142,6 +142,11 @@ def _push_away(s: SilkItem, obstacle: tuple, inv: PcbInventory,
         if prop:
             seen.add(s.id)
             return prop
+    # 密集板兜底：四方向都放不下时，在附近做有界网格搜索（由近到远）。
+    prop = _search_nearby(s, inv, silk_all, seen, pending)
+    if prop:
+        seen.add(s.id)
+        return prop
     return None
 
 
@@ -165,6 +170,44 @@ def _separate(s: SilkItem, other: SilkItem, inv: PcbInventory,
         prop = _try_position(s, x, y, inv, silk_all, seen, pending)
         if prop:
             seen.add(s.id)
+            return prop
+    prop = _search_nearby(s, inv, silk_all, seen, pending)
+    if prop:
+        seen.add(s.id)
+        return prop
+    return None
+
+
+def _search_nearby(s: SilkItem, inv: PcbInventory,
+                   silk_all: list[SilkItem], seen: set[str],
+                   pending: list[tuple],
+                   radius: float = 300.0, step: float = 10.0) -> Optional[MoveProposal]:
+    """密集板兜底：以原包围盒中心为起点，由近到远做有界网格搜索。
+
+    真实板（如 RP2040/Pico 兼容板）的排针标注常被焊盘与相邻丝印夹死，
+    四方向推开候选全部命中占用；此时在 ±radius mil 内找一个最近的清白
+    落点，避免整轮停滞。搜索按 |dx|+|dy| 排序，优先小位移。
+    """
+    cx = (s.bbox[0] + s.bbox[2]) / 2
+    cy = (s.bbox[1] + s.bbox[3]) / 2
+    n = int(radius // step)
+    offsets = [(i * step, j * step)
+               for i in range(-n, n + 1) for j in range(-n, n + 1)
+               if i or j]
+    offsets.sort(key=lambda t: (abs(t[0]) + abs(t[1]),
+                                abs(t[1]), abs(t[0])))
+    for dx, dy in offsets:
+        prop = _try_position(s, cx + dx, cy + dy, inv, silk_all, seen, pending)
+        if prop:
+            return prop
+    # 10mil 网格无解时，在 ±80mil 内用 5mil 细网再试一次
+    n2 = int(80 // 5)
+    fine = [(i * 5, j * 5) for i in range(-n2, n2 + 1) for j in range(-n2, n2 + 1)
+            if i or j]
+    fine.sort(key=lambda t: (abs(t[0]) + abs(t[1]), abs(t[1]), abs(t[0])))
+    for dx, dy in fine:
+        prop = _try_position(s, cx + dx, cy + dy, inv, silk_all, seen, pending)
+        if prop:
             return prop
     return None
 
@@ -220,13 +263,30 @@ def serialize_proposals(props: list[MoveProposal]) -> list[dict]:
 # --------------------------------------------------------------------- #
 # 朝向规范化提案（polish-pass）
 # --------------------------------------------------------------------- #
-def normalization_proposals(findings: list[dict]) -> list[MoveProposal]:
-    """把 orientation_findings 转成 rotation-only 提案（位置不变）。"""
+def normalization_proposals(findings: list[dict],
+                            inv: PcbInventory | None = None) -> list[MoveProposal]:
+    """把 orientation_findings 转成朝向规范化提案。
+
+    纯 180° 翻转（如 -90°→90°）时，编辑器绕文本锚点旋转会把包围盒中心
+    甩到锚点另一侧，实测会凭空压到焊盘/过孔并触发回滚。传入 inv 时，
+    对 180° 翻转同步补偿 x/y，让包围盒中心保持原位，只改朝向不改占位。
+    """
+    silk_by_id = {s.id: s for s in inv.all_silks} if inv is not None else {}
     out: list[MoveProposal] = []
     for f in findings:
+        x = y = None
+        s = silk_by_id.get(f["silk_id"])
+        if s is not None:
+            delta = (float(f["suggested_rotation"]) - float(f["rotation"])) % 360.0
+            if abs(delta - 180.0) < 1e-6:
+                cx = (s.bbox[0] + s.bbox[2]) / 2
+                cy = (s.bbox[1] + s.bbox[3]) / 2
+                # 绕锚点旋转 180° 后中心变为 2a-c；令新锚点 = 2c-a 抵消
+                x = round(2 * cx - s.x, 2)
+                y = round(2 * cy - s.y, 2)
         out.append(MoveProposal(
             silk_id=f["silk_id"], kind=f.get("kind", "string"),
-            x=None, y=None, rotation=f["suggested_rotation"],
+            x=x, y=y, rotation=f["suggested_rotation"],
             reason=f"朝向规范化: {f.get('reason', '')}"))
     return out
 

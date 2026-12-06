@@ -315,6 +315,19 @@ def _esc(s) -> str:
     return html.escape(str(s), quote=True)
 
 
+def _dedupe(seq):
+    """保序去重：同一丝印压多个障碍时，诊断语/动作会被重复收集。"""
+    seen: set = set()
+    out: list = []
+    for item in seq:
+        key = item if isinstance(item, str) else str(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
 def _cls_for(delta: int) -> str:
     return "good" if delta < 0 else ("bad" if delta > 0 else "")
 
@@ -499,7 +512,9 @@ def _sec_crops(rows: list[CropRow]) -> str:
         parts.append(
             f'<div class="cluster-h"><span class="no">{r.no}</span>'
             f'<span class="t">{_esc(r.summary or "本簇处理记录")}</span>'
-            f'<span class="badge {tone}">'
+            + ('<span class="badge vlm">视觉子代理</span>'
+               if r.diagnosis else '')
+            + f'<span class="badge {tone}">'
             f'{"仍有冲突" if still else "已解决"}</span></div>')
         parts.append('<div class="tri">')
         parts.append(f'<figure><img src="{_esc(r.before_img)}" data-zoom>'
@@ -517,10 +532,12 @@ def _sec_crops(rows: list[CropRow]) -> str:
             note.append("</ul>")
         if r.diagnosis:
             note.append('<h4>视觉诊断</h4>')
-            note += [f'<div class="diag">“{_esc(d)}”</div>' for d in r.diagnosis]
+            note += [f'<div class="diag">“{_esc(d)}”</div>'
+                     for d in _dedupe(r.diagnosis)]
         if r.actions:
             note.append('<h4>执行动作</h4><ul>')
-            note += [f'<li class="act mono">{_esc(a)}</li>' for a in r.actions]
+            note += [f'<li class="act mono">{_esc(a)}</li>'
+                     for a in _dedupe(r.actions)]
             note.append("</ul>")
         if r.still_conflict:
             note.append('<div class="note bad" style="margin:6px 0 0">仍冲突：'

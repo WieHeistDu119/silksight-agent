@@ -27,10 +27,17 @@ SilkSight = 确定性引擎 + 安全护栏**。
 
 ## 第 0 步：环境预检（必做，防磁盘风暴）
 
+`ensure_editor.sh` 与 `SKILL.md` 同目录（下称 `$SKILL`），Linux 下直接运行：
+
 ```bash
-bash "$SK/skills/silksight/ensure_editor.sh"
+bash "$SKILL/ensure_editor.sh"
 # 期望输出含 "connected":true 并 exit 0
 ```
+
+> **平台差异**：`ensure_editor.sh` 是 **Linux（含 systemd）** 的无头防崩溃预检脚本。
+> **Windows / macOS** 用户不需要它——直接打开嘉立创EDA 专业版客户端，
+> 然后在终端执行 `lceda-pro doctor`，确认输出 `"connected":true` 即可，
+> 后续命令照常使用。
 
 ⚠️ **危险红线**：严禁在沙箱内直接拉起编辑器 GUI——Chromium 崩溃会触发
 ~10GB coredump 磁盘风暴（磁盘看门狗只能事后截停）。要用 `ensure_editor.sh`
@@ -41,7 +48,7 @@ headless 实例；想看窗口走 `main.py --visible`（由引擎以受控方式
 
 | 症状 | 根因 | 处置 |
 |---|---|---|
-| 沙箱内 `doctor` 连不上，宿主机却正常 | 桥接 socket 落在 `os.tmpdir()`，沙箱每命令私有 `/tmp` 看不到 | 让编辑器用工作区内的 HOME/TMPDIR 启动（ensure_editor.sh 已设置 `.lceda_home`） |
+| 沙箱内 `doctor` 连不上，宿主机却正常 | 桥接 socket 落在 `os.tmpdir()`，沙箱每命令私有 `/tmp` 看不到 | 用可写目录启动编辑器：`SILKSIGHT_HOME=<可写目录> bash $SKILL/ensure_editor.sh` |
 | `open` 卡住/renderer 永不注册命令空间 | Electron profile 被崩溃实例写坏 | 把 `~/.config/LCEDA-Pro` 迁走（如 `.broken.<日期>`）换新 profile，重跑预检 |
 | 反复 `open` 超时但 doctor 正常 | 残留会话堆积 | `lceda-pro session list` 清掉非本人会话后重试 |
 
@@ -52,11 +59,13 @@ headless 实例；想看窗口走 `main.py --visible`（由引擎以受控方式
    工程均可，先 `cp -r` 复制）。
 3. Python 依赖：`pip install -r requirements.txt`（openai / pillow / pyyaml）。
 
-## 仓库位置（本机）
+## 路径约定
 
-仓库根目录：`/home/wieheistdu/Mein/自创项目/嘉立创/silksight-agent`
-（下称 `$SK`；下述命令均 `cd "$SK"` 后执行，或用绝对路径调用）。
-虚拟环境：`$SK/.venv`（已装好依赖，直接用 `$SK/.venv/bin/python`）。
+- `$SKILL`：本 Skill 所在目录（含 `SKILL.md`、`ensure_editor.sh`）。
+- `$SK`：SilkSight-Agent 引擎仓库根目录 —— `<SILKSIGHT_REPO>`。
+  用 `bash install.sh --repo <你的克隆路径>` 安装时，本占位符会被自动替换为
+  本机绝对路径；若手工复制本文件，请自行把占位符替换为你的实际克隆路径。
+- 虚拟环境：`$SK/.venv`（下述命令统一用 `$SK/.venv/bin/python`）。
 
 ## 默认主流程：零 Key 子代理视觉闭环（推荐）
 
@@ -86,7 +95,7 @@ cd "$SK"
 
 > 【视觉审查子代理提示词模板】
 >
-> 你是 PCB 丝印质量审查专家。请用 read_image 工具依次读取以下图片：
+> 你是 PCB 丝印质量审查专家。请使用你当前可用的图像读取工具依次查看以下图片：
 > （逐张列出 out/run1/crops/baseline_cluster0*_annotated.png 的绝对路径）
 >
 > 【图中编号说明】每张图中：红框=待审丝印，黄框=被压焊盘/过孔或互叠的另一丝印，
@@ -120,6 +129,8 @@ cd "$SK"
 ```bash
 "$SK/.venv/bin/python" main.py --project <工程副本.eprj2/.eprj3> \
     --run-dir out/run1 --review-dir out/run1 --max-rounds 2
+# 若用户同时要求补全排针功能丝印、或规范位号朝向，
+# 直接在上面这条命令后追加：--annotate-headers --polish-pass
 ```
 
 引擎自动：执行子代理建议 → 复查硬门禁（**恶化即事务回滚**）→ 第 2 轮用
