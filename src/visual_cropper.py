@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import sys
+
 import base64
 import json
 from dataclasses import dataclass
@@ -69,11 +71,7 @@ class VisualCropper:
         """给裁剪图叠加编号红框（丝印）与黄框（对应焊盘/器件）。"""
         img = Image.open(crop.path).convert("RGB")
         draw = ImageDraw.Draw(img)
-        try:
-            font = ImageFont.truetype(
-                "/usr/share/fonts/wqy-microhei/wqy-microhei.ttc", 18)
-        except OSError:
-            font = ImageFont.load_default()
+        font = load_font(18)
 
         def mil2px(x: float, y: float) -> tuple:
             vx0, vy0, vx1, vy1 = crop.viewport
@@ -281,8 +279,32 @@ def legend_text(legend: list[dict], only_image: str | None = None) -> str:
     return "\n".join(lines)
 
 
+# 跨平台 CJK 字体候选：命中第一个可用的（标注图上的中文标签靠它）
+FONT_CANDIDATES = {
+    "linux": [
+        "/usr/share/fonts/wqy-microhei/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    ],
+    "windows": ["C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf"],
+    "macos": ["/System/Library/Fonts/PingFang.ttc",
+              "/System/Library/Fonts/STHeiti Light.ttc"],
+}
+_font_cache: dict[int, "ImageFont.FreeTypeFont"] = {}
+
+
 def load_font(size: int = 18):
-    try:
-        return ImageFont.truetype("/usr/share/fonts/wqy-microhei/wqy-microhei.ttc", size)
-    except OSError:
-        return ImageFont.load_default()
+    """按平台候选列表加载 CJK 字体；全部失败则回退 PIL 默认（中文会显示为方块）。"""
+    if size in _font_cache:
+        return _font_cache[size]
+    font = ImageFont.load_default()
+    for path in FONT_CANDIDATES.get(sys.platform, [])             + FONT_CANDIDATES["linux"] + FONT_CANDIDATES["windows"] \
+            + FONT_CANDIDATES["macos"]:
+        try:
+            font = ImageFont.truetype(path, size)
+            break
+        except OSError:
+            continue
+    _font_cache[size] = font
+    return font

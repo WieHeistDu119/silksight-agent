@@ -20,6 +20,14 @@ sys.path.insert(0, str(Path(__file__).parent))
 from src.workflow import run  # noqa: E402
 from src.lceda_bridge import DiskGuardTrip  # noqa: E402
 
+# Windows 控制台/重定向输出默认 gbk，中文日志会 UnicodeEncodeError；统一 UTF-8
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="SilkSight-Agent：PCB 丝印智能精修（几何门禁+视觉审查+事务回滚）")
